@@ -1,0 +1,20 @@
+[package]
+name = "threadlane-workflows"
+version.workspace = true
+edition.workspace = true
+description = "n8n-style DAG workflow engine: parallel node execution, agent interception triggers, state bus, and security ledger"
+
+[dependencies]
+tokio = { version = "1.38", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.10"
+sha2 = "0.10"
+thiserror = "2.0"
+async-trait = "0.1"
+dashmap = "6.1"
+futures = "0.3"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3.10"

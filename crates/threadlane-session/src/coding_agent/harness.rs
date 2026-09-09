@@ -21,7 +21,7 @@ use threadlane_runtime::harness::{
     CompactionReason, ContextSnapshotLoadOutcome, DeferredResolution, Entry as HarnessEntry,
     ErrorCategory, HarnessEventHub, HookContext, HookKind, HookRegistry, JsonlStore,
     OperationOutcome, PromptSnapshot, ProviderErrorSummary, ProviderOutcome, ProvisionedEntry,
-    QueueKind, Reducer, RetryPolicy, SessionIdGenerator, SessionStore, Snapshot,
+    QueueKind, Reducer, RetryPolicy, SessionIdGenerator, SessionStore, Snapshot, SurfaceOperation,
     SubagentLifecyclePhase, ToolExecutionOutcome, ToolExecutionPhase,
     ToolReplaySafety as HarnessToolReplaySafety, ToolResult as HarnessToolResult, ToolSpec,
     TraceString,
@@ -3239,6 +3239,63 @@ impl CodingSessionHarness {
         }
         Ok(())
     }
+    /// Chat-edit fork-and-truncate: append a replacement for the last
+    /// matching assistant text whose `Replace` surface prunes the original
+    /// message and everything after it from the model-visible branch (the
+    /// manual-compaction projection semantics). The durable history keeps the
+    /// superseded branch; the model context and future turns use the fork.
+    pub(crate) fn rewrite_assistant_branch(
+        &mut self,
+        original: &str,
+        replacement: &str,
+    ) -> Result<(), String> {
+        self.ensure_fresh()?;
+        let leaf = Reducer::reduce(&self.store)
+            .map_err(|error| error.to_string())?
+            .lane("main")
+            .and_then(|lane| lane.leaf_id.clone());
+        let branch = self.store.branch(leaf.as_deref(), usize::MAX);
+        // Walk back through the trailing turn only: hit a user message before
+        // the text and the edit point is no longer safe to fork.
+        let target = branch.iter().rev().find_map(|entry| match &entry.message {
+            AgentMessage::Assistant { content, .. } if content.as_deref() == Some(original) => {
+                Some(entry.clone())
+            }
+            AgentMessage::User { .. } | AgentMessage::UserWithImages { .. } => None,
+            _ => None,
+        });
+        let target = target.ok_or_else(|| {
+            "message not found at the end of the conversation; it can no longer be edited safely"
+                .to_string()
+        })?;
+        let seq = self.next_seq();
+        self.store
+            .append_entry_gated(HarnessEntry {
+                id: format!("v2-entry-{seq}"),
+                parent_id: target.parent_id.clone(),
+                lane: "main".into(),
+                seq,
+                timestamp: timestamp(),
+                message: AgentMessage::Assistant {
+                    content: Some(replacement.to_string()),
+                    tool_calls: None,
+                    stop_reason: None,
+                    deferred_handle: None,
+                },
+                surface_op: SurfaceOperation::Replace {
+                    start_seq: target.seq,
+                    end_seq: seq.saturating_sub(1),
+                    source_event_seqs: Vec::new(),
+                },
+                terminate: false,
+            })
+            .map_err(|error| error.to_string())?;
+        self.store
+            .drive_to_completion()
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     pub(crate) fn assert_model_visible(&mut self, messages: &[AgentMessage]) -> Result<(), String> {
         self.ensure_fresh()?;
         let logged = self

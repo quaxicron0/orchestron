@@ -1244,6 +1244,7 @@ mod result_tests {
                     system_prompt: SystemPromptConfig::default(),
                     agent_config: None,
                     coding_config: None,
+            workflow_host: None,
                 });
                 agent
                     .begin_harness_run(AgentMessage::user("parent task", vec![]))

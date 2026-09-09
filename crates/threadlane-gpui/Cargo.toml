@@ -16,6 +16,7 @@ gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit" }
 gpui = { package = "gpui-pre", version = "0.3.3" }
 gpui_platform = { package = "gpui-pre-platform", version = "0.3.3", features = ["font-kit"] }
 threadlane-runtime = { version = "0.1.0", path = "../threadlane-runtime" }
+threadlane-workflows = { version = "0.1.0", path = "../threadlane-workflows" }
 threadlane-session = { version = "0.1.0", path = "../threadlane-session" }
 threadlane-provider = { version = "0.1.0", path = "../threadlane-provider" }
 threadlane-auth = { version = "0.1.0", path = "../threadlane-auth" }

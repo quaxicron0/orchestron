@@ -92,6 +92,8 @@ pub struct AgentRuntime {
     message_recorder: Option<crate::provider::AssistantMessageRecorder>,
     /// Harness event hub for wiring durability events.
     harness_event_hub: HarnessEventHub,
+    /// Optional workflow interception gate (installed by the host).
+    boundary_gate: Option<std::sync::Arc<dyn crate::boundary::TurnBoundaryGate>>,
 }
 
 impl AgentRuntime {
@@ -144,7 +146,13 @@ impl AgentRuntime {
             provider_trace_recorder: None,
             provider_boundary_preparer: None,
             message_recorder: None,
+            boundary_gate: None,
         }
+    }
+
+    /// Install a workflow interception gate consulted at turn boundaries.
+    pub fn set_boundary_gate(&mut self, gate: std::sync::Arc<dyn crate::boundary::TurnBoundaryGate>) {
+        self.boundary_gate = Some(gate);
     }
 
     /// Create a new runtime backed by the given session journal path.
@@ -767,6 +775,7 @@ impl AgentRuntime {
             stream_rules: self.stream_rules.clone(),
             steering_queue: &mut self.steering_queue,
             follow_up_queue: &mut self.follow_up_queue,
+            boundary_gate: self.boundary_gate.clone(),
         };
         driver.run_turns().await
     }

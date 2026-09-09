@@ -329,12 +329,22 @@ const USER_BUBBLE_MAX_WIDTH: f32 = 680.0;
 const CONTEXT_METER_WARN_PCT: f64 = 80.0;
 const CONTEXT_METER_DANGER_PCT: f64 = 95.0;
 
+/// State for the pen-icon "edit AI message" modal (manual + Side AI rewrite).
+struct PenEditState {
+    original: String,
+    edit_input: Entity<TextareaState>,
+    instruction_input: Entity<InputState>,
+    busy: bool,
+    error: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CentralTab {
     #[default]
     Chat,
     Trajectory,
     Editor,
+    Workflows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -970,6 +980,8 @@ pub struct ChatListView {
     initial_scroll_frames: u8,
     current_tab: CentralTab,
     editor: Entity<EditorView>,
+    workflows: Option<Entity<crate::screens::workflows::WorkflowsView>>,
+    pen_edit: Option<PenEditState>,
     trajectory_mode: TrajectoryMode,
     trajectory_search: String,
     trajectory_search_input: Entity<InputState>,
@@ -1043,6 +1055,14 @@ impl ChatListView {
             .expect("chat stream receiver was already taken");
 
         let editor = cx.new(|cx| EditorView::new(model.clone(), window, cx));
+        let workflows: Option<Entity<crate::screens::workflows::WorkflowsView>> = {
+            let host = model.read(cx).active_workflow_host();
+            host.map(|host| {
+                cx.new(|cx| {
+                    crate::screens::workflows::WorkflowsView::new(model.clone(), host, window, cx)
+                })
+            })
+        };
 
         let sub1 = cx.observe_in(&model, window, |this, model, window, cx| {
             this.sync_composer_draft(window, cx);
@@ -1225,6 +1245,8 @@ impl ChatListView {
             initial_scroll_frames: 0,
             current_tab: CentralTab::Chat,
             editor,
+            workflows,
+            pen_edit: None,
             trajectory_mode: TrajectoryMode::Execution,
             trajectory_search: String::new(),
             trajectory_search_input,
@@ -1422,6 +1444,19 @@ impl ChatListView {
                             .selected(self.current_tab == CentralTab::Editor)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.current_tab = CentralTab::Editor;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("trajectory-tab-workflows")
+                            .icon(Icon::default().path("icons/tabs/trajectory.svg"))
+                            .label("Workflows")
+                            .tooltip("Workflows (n8n-style Automation)")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.current_tab == CentralTab::Workflows)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.current_tab = CentralTab::Workflows;
                                 cx.notify();
                             })),
                     ),
@@ -3450,19 +3485,35 @@ impl ChatListView {
                             .children(tool_elements)
                             .context_menu({
                                 let content = msg.content.clone();
+                                let view = cx.weak_entity();
                                 move |menu, _window, _cx| {
-                                    let text = content.clone();
-                                    menu.item(PopupMenuItem::new("Copy Message").on_click(
-                                        move |_event, window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                text.clone(),
-                                            ));
-                                            window.push_notification(
-                                                Notification::info("Copied to clipboard"),
-                                                cx,
-                                            );
+                                    let mut menu = menu;
+                                    menu = menu.item(PopupMenuItem::new("Copy Message").on_click(
+                                        {
+                                            let text = content.clone();
+                                            move |_event, window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text.clone(),
+                                                ));
+                                                window.push_notification(
+                                                    Notification::info("Copied to clipboard"),
+                                                    cx,
+                                                );
+                                            }
                                         },
-                                    ))
+                                    ));
+                                    menu = menu.item(PopupMenuItem::new("✎ Edit Message").on_click(
+                                        {
+                                            let text = content.clone();
+                                            let view = view.clone();
+                                            move |_event, window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.open_pen_edit(&text, window, cx);
+                                                });
+                                            }
+                                        },
+                                    ));
+                                    menu
                                 }
                             }),
                     )
@@ -3591,6 +3642,276 @@ impl ChatListView {
                     .child("What should we build in")
                     .child(project_picker)
                     .child("?"),
+            )
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Pen-edit modal (edit AI message / Side AI rewrite)
+    // ------------------------------------------------------------------
+
+    fn open_pen_edit(
+        &mut self,
+        original: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pen_edit.is_some() {
+            return;
+        }
+        let edit_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 14)
+                .soft_wrap(true)
+        });
+        edit_input.update(cx, |state, cx| {
+            state.set_value(original, window, cx);
+        });
+        let instruction_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Describe the rewrite (Side AI)…")
+        });
+        self.pen_edit = Some(PenEditState {
+            original: original.to_string(),
+            edit_input,
+            instruction_input,
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn dismiss_pen_edit(&mut self, cx: &mut Context<Self>) {
+        self.pen_edit = None;
+        cx.notify();
+    }
+
+    fn apply_pen_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen_edit.as_ref() else {
+            return;
+        };
+        let edited = pen.edit_input.read(cx).value().to_string();
+        let original = pen.original.clone();
+        if edited.trim().is_empty() || edited == original {
+            return;
+        }
+        self.pen_edit = None;
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            let prepared = model.update(cx, |state, _cx| {
+                let runtime = state.active_session_runtime().map(|(runtime, _)| runtime);
+                let work_dir = state.active_work_dir.clone();
+                (runtime, work_dir)
+            });
+            let (Some(runtime), work_dir) = prepared else {
+                let _ = model.update(cx, |_state, cx| {
+                    cx.notify();
+                });
+                return;
+            };
+            let result = runtime.edit_assistant_message(&original, &edited).await;
+            if let Some(dir) = &work_dir {
+                threadlane_session::workflows::host_for_project(dir)
+                    .record_pen_edit(&format!("{original:.120}"));
+            }
+            let _ = model.update(cx, |state, cx| {
+                match &result {
+                    Ok(()) => {
+                        for message in state.messages_mut().iter_mut().rev() {
+                            if !message.streaming && message.content == original {
+                                message.content = edited.clone();
+                                break;
+                            }
+                        }
+                    }
+                    Err(_error) => {}
+                }
+                cx.notify();
+            });
+            let _ = _this.update_in(cx, |_this, window, cx| match &result {
+                Ok(()) => {
+                    window.push_notification(Notification::info("Message edited"), cx);
+                }
+                Err(error) => {
+                    window.push_notification(
+                        Notification::error(format!("Edit unavailable: {error}")),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn run_side_ai_rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen_edit.as_ref() else {
+            return;
+        };
+        if pen.busy {
+            return;
+        }
+        let instruction = pen.instruction_input.read(cx).value().to_string();
+        if instruction.trim().is_empty() {
+            return;
+        }
+        let original = pen.original.clone();
+        if let Some(pen) = self.pen_edit.as_mut() {
+            pen.busy = true;
+            pen.error = None;
+        }
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = model.update(cx, |state, _cx| {
+                state
+                    .active_work_dir
+                    .clone()
+                    .map(|dir| threadlane_session::workflows::host_for_project(&dir))
+            });
+            let Some(host) = prepared else {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(pen) = this.pen_edit.as_mut() {
+                        pen.busy = false;
+                        pen.error = Some("no active project".to_string());
+                    }
+                    cx.notify();
+                });
+                return;
+            };
+            let result = host.rewrite_with_side_ai(&original, &instruction, "").await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let rewritten = match &result {
+                    Ok(rewritten) => Some(rewritten.clone()),
+                    Err(error) => {
+                        window.push_notification(
+                            Notification::error(format!("Side AI failed: {error}")),
+                            cx,
+                        );
+                        None
+                    }
+                };
+                if let Some(pen) = this.pen_edit.as_mut() {
+                    pen.busy = false;
+                    if let Some(rewritten) = rewritten {
+                        pen.edit_input.update(cx, |state, cx| {
+                            state.set_value(&rewritten, window, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_pen_edit_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().colors;
+        let Some(pen) = self.pen_edit.as_ref() else {
+            return div().into_any_element();
+        };
+        let busy = pen.busy;
+        let error = pen.error.clone();
+        let instruction_value = pen.instruction_input.read(cx).value().to_string();
+        let cancel_click = cx.listener(|this, _event: &gpui::ClickEvent, _window, cx| {
+            this.dismiss_pen_edit(cx);
+        });
+        let apply = cx.listener(|this, _event, window, cx| {
+            this.apply_pen_edit(window, cx);
+        });
+        let rewrite = cx.listener(|this, _event, window, cx| {
+            this.run_side_ai_rewrite(window, cx);
+        });
+        div()
+            .id("pen-edit-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                    this.dismiss_pen_edit(cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("pen-edit-panel")
+                    .w(px(560.0))
+                    .max_h(px(560.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .shadow_lg()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("✎")
+                            .child("Edit AI message"),
+                    )
+                    .child(Textarea::new(&pen.edit_input).h_full())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .rounded_md()
+                                    .px_2()
+                                    .py_1()
+                                    .child(Input::new(&pen.instruction_input).small()),
+                            )
+                            .child(
+                                Button::new("pen-edit-rewrite")
+                                    .label(if busy { "Rewriting…" } else { "✦ Rewrite" })
+                                    .small()
+                                    .disabled(busy || instruction_value.trim().is_empty())
+                                    .on_click(rewrite),
+                            ),
+                    )
+                    .children(error.clone().map(|error| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(error)
+                            .into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("pen-edit-cancel")
+                                    .label("Cancel")
+                                    .small()
+                                    .on_click(cancel_click),
+                            )
+                            .child(
+                                Button::new("pen-edit-apply")
+                                    .label("Apply")
+                                    .small()
+                                    .primary()
+                                    .on_click(apply),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -5731,6 +6052,11 @@ impl Render for ChatListView {
             .child(self.render_header(cx))
             .child(match self.current_tab {
                 CentralTab::Editor => self.editor.clone().into_any_element(),
+                CentralTab::Workflows => self
+                    .workflows
+                    .clone()
+                    .map(|entity| entity.into_any_element())
+                    .unwrap_or_else(|| div().into_any_element()),
                 CentralTab::Trajectory => self.render_trajectory(cx),
                 CentralTab::Chat => {
                     if is_new_task {
@@ -5838,6 +6164,11 @@ impl Render for ChatListView {
                 (self.current_tab == CentralTab::Chat && self.permission_details_open)
                     .then(|| self.render_permission_details_dialog(cx))
                     .flatten(),
+            )
+            .children(
+                self.pen_edit
+                    .is_some()
+                    .then(|| self.render_pen_edit_modal(cx).into_any_element()),
             )
     }
 }

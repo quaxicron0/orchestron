@@ -1526,6 +1526,7 @@ mod tests {
             system_prompt: Default::default(),
             agent_config: None,
             coding_config: None,
+            workflow_host: None,
         });
 
         let results = agent
@@ -1571,6 +1572,7 @@ mod tests {
                     system_prompt: Default::default(),
                     agent_config: None,
                     coding_config: None,
+            workflow_host: None,
                 },
             )
             .unwrap();
@@ -1790,6 +1792,7 @@ mod tests {
                     system_prompt: Default::default(),
                     agent_config: None,
                     coding_config: None,
+            workflow_host: None,
                 },
             )
             .unwrap();

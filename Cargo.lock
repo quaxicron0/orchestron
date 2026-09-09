@@ -1444,6 +1444,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7541,6 +7555,7 @@ dependencies = [
  "threadlane-tools",
  "threadlane-updater",
  "threadlane-wasi",
+ "threadlane-workflows",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -7646,6 +7661,7 @@ dependencies = [
  "threadlane-skills",
  "threadlane-tools",
  "threadlane-wasi",
+ "threadlane-workflows",
  "tokio",
 ]
 
@@ -7693,6 +7709,23 @@ dependencies = [
  "tempfile",
  "threadlane-runtime",
  "wasmi",
+]
+
+[[package]]
+name = "threadlane-workflows"
+version = "0.1.10"
+dependencies = [
+ "async-trait",
+ "dashmap",
+ "futures",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -511,6 +511,7 @@ async fn an_acp_turn_is_journaled_so_the_transcript_survives_a_reload() {
         system_prompt: Default::default(),
         agent_config: None,
         coding_config: None,
+            workflow_host: None,
     });
 
     let mut events = agent.subscribe();
@@ -887,6 +888,7 @@ fn queued_controller(work: &Path) -> std::sync::Arc<threadlane_session::SessionC
             system_prompt: Default::default(),
             agent_config: None,
             coding_config: None,
+            workflow_host: None,
         },
         ExecutionMode::Interactive,
     )

@@ -1,6 +1,7 @@
 use crate::system_prompt::SystemPromptConfig;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use threadlane_skills::SkillRegistry;
 use threadlane_wasi::WasiExtensionManager;
 
@@ -16,6 +17,9 @@ pub struct CodingAgentOptions {
     pub agent_config: Option<threadlane_runtime::AgentConfig>,
     /// Coding-agent-specific configuration (subagents, WASI, etc.).
     pub coding_config: Option<crate::config::CodingAgentConfig>,
+    /// Shared per-project workflow host. When present, the agent installs
+    /// the workflow boundary gate and exposes workflow tools to the model.
+    pub workflow_host: Option<Arc<crate::workflows::WorkflowHost>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -164,6 +164,19 @@ impl SessionController {
         self.cancellation.cancel()
     }
 
+    /// Pen-icon chat edit through the agent's durable fork-and-truncate path.
+    pub async fn edit_assistant_message(
+        &self,
+        original: &str,
+        replacement: &str,
+    ) -> Result<(), String> {
+        self.agent
+            .lock()
+            .await
+            .edit_assistant_message(original, replacement)
+            .await
+    }
+
     pub async fn set_model_roles(&self, roles: ModelRoles) {
         let mut agent = self.agent.lock().await;
         agent.set_model_roles(roles);

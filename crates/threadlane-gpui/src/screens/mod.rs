@@ -5,6 +5,7 @@ pub mod right_panel;
 pub mod settings;
 pub mod sidebar;
 pub mod terminal;
+pub mod workflows;
 pub mod workspace;
 
 pub(crate) async fn next_event_batch<T>(

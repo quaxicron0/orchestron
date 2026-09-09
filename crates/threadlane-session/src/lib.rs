@@ -16,6 +16,8 @@ pub mod project_registry;
 pub mod prompt_templates;
 pub mod supervisor;
 pub mod system_prompt;
+pub mod workflow_capability;
+pub mod workflows;
 
 // ── SessionController & CodingAgent ──────────────────────────────────
 mod capabilities_catalog;

@@ -18,7 +18,7 @@ use crate::provider::{
 };
 use crate::rules::{StreamRule, StreamRuleMonitor};
 use crate::tool_dispatcher::ToolDispatcher;
-use crate::types::{AgentMessage, TokenUsage, ToolExecutionMode, TurnState};
+use crate::types::{AgentMessage, AgentToolResult, TokenUsage, ToolExecutionMode, TurnState};
 use crate::utils::AbortOnDrop;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -154,6 +154,8 @@ pub(crate) struct TurnDriver<'a> {
     pub(crate) stream_rules: Vec<(StreamRule, Regex)>,
     pub(crate) steering_queue: &'a mut Vec<AgentMessage>,
     pub(crate) follow_up_queue: &'a mut Vec<AgentMessage>,
+    /// Optional workflow interception gate (host-installed).
+    pub(crate) boundary_gate: Option<std::sync::Arc<dyn crate::boundary::TurnBoundaryGate>>,
 }
 
 impl<'a> TurnDriver<'a> {
@@ -166,6 +168,60 @@ impl<'a> TurnDriver<'a> {
         match &self.provider_trace_recorder {
             Some(recorder) => recorder(event).await,
             None => Ok(()),
+        }
+    }
+
+    /// Consult the workflow boundary gate before the provider request.
+    /// A `Pause` decision injects a user-visible message and stops the loop;
+    /// a `Rewrite` replaces the latest user message text.
+    async fn gate_before_provider_request(&mut self) -> bool {
+        let Some(gate) = self.boundary_gate.clone() else {
+            return true;
+        };
+        let prompt = {
+            let turn = self.turn.lock().await;
+            turn.messages
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    AgentMessage::User { content }
+                    | AgentMessage::UserWithImages { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        match gate.before_provider_request(&prompt).await {
+            crate::boundary::GateDecision::Proceed => true,
+            crate::boundary::GateDecision::Rewrite(text) => {
+                let mut turn = self.turn.lock().await;
+                if let Some(message) = turn.messages.iter_mut().rev().find_map(|message| match message {
+                    AgentMessage::User { .. } | AgentMessage::UserWithImages { .. } => Some(message),
+                    _ => None,
+                }) {
+                    match message {
+                        AgentMessage::User { content } => *content = text,
+                        AgentMessage::UserWithImages { content, .. } => *content = text,
+                        _ => {}
+                    }
+                }
+                true
+            }
+            crate::boundary::GateDecision::Pause(reason) => {
+                self.emit_event(AgentEvent::AgentPausedByWorkflow {
+                    reason: reason.clone(),
+                });
+                let message = AgentMessage::user(
+                    format!("[workflow pause] {reason}"),
+                    Vec::new(),
+                );
+                let _ = self.persist_messages(&[message.clone()]).await;
+                self.turn.lock().await.messages.push(message);
+                false
+            }
+            crate::boundary::GateDecision::DenyTool(message) => {
+                self.emit_event(AgentEvent::AgentError { error: message });
+                true
+            }
         }
     }
 
@@ -215,6 +271,12 @@ impl<'a> TurnDriver<'a> {
             }
 
             self.emit_event(AgentEvent::TurnStart { turn_number });
+
+            // Workflow boundary gate: may pause the agent or rewrite the
+            // prompt before any provider work starts.
+            if !self.gate_before_provider_request().await {
+                return total_usage;
+            }
 
             // --- Provider streaming ---
             let model = {
@@ -480,6 +542,9 @@ impl<'a> TurnDriver<'a> {
                             }
                         }
                         current_text.push_str(&token);
+                        if let Some(gate) = &self.boundary_gate {
+                            gate.on_stream_chunk(&token).await;
+                        }
                         if current_text.len().saturating_sub(checkpointed_bytes)
                             >= STREAM_CHECKPOINT_BYTES
                         {
@@ -769,7 +834,15 @@ impl<'a> TurnDriver<'a> {
                 return total_usage;
             }
 
-            // Record assistant message in turn state.
+            // Record assistant message in turn state. The workflow boundary
+            // gate may rewrite the output first (output interception).
+            if let Some(gate) = &self.boundary_gate {
+                if let crate::boundary::GateDecision::Rewrite(text) =
+                    gate.on_assistant_message(&current_text).await
+                {
+                    current_text = text;
+                }
+            }
             let assistant_msg = AgentMessage::Assistant {
                 content: if current_text.is_empty() {
                     None
@@ -886,11 +959,49 @@ impl<'a> TurnDriver<'a> {
                 }
             }
 
-            // Execute tools.
+            // Execute tools, consulting the workflow gate per call.
             let mut dispatcher = self.tool_dispatcher.clone();
             dispatcher.tool_execution_mode = ToolExecutionMode::Parallel;
 
-            let tool_results = dispatcher.execute_tools(&captured_tool_calls).await;
+            let gate = self.boundary_gate.clone();
+            let mut gated_calls = Vec::new();
+            let mut gated_denials: Vec<(String, String)> = Vec::new();
+            for call in &captured_tool_calls {
+                if let Some(gate) = &gate {
+                    let arguments: serde_json::Value =
+                        serde_json::from_str(&call.function.arguments)
+                            .unwrap_or(serde_json::Value::Null);
+                    match gate.before_tool(&call.function.name, &arguments).await {
+                        crate::boundary::GateDecision::Proceed => {}
+                        crate::boundary::GateDecision::DenyTool(message) => {
+                            gated_denials.push((call.id.clone(), message));
+                            continue;
+                        }
+                        crate::boundary::GateDecision::Pause(reason) => {
+                            self.emit_event(AgentEvent::AgentPausedByWorkflow {
+                                reason: reason.clone(),
+                            });
+                            gated_denials.push((
+                                call.id.clone(),
+                                format!("[workflow pause] {reason}"),
+                            ));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                gated_calls.push(call.clone());
+            }
+            let mut tool_results = dispatcher.execute_tools(&gated_calls).await;
+            for (call_id, message) in gated_denials {
+                tool_results.push(AgentToolResult {
+                    tool_call_id: call_id,
+                    name: String::new(),
+                    content: message,
+                    is_error: true,
+                    terminate: false,
+                });
+            }
 
             // Persist tool results before they can affect the continuation
             // request. Tool lifecycle recorders may enrich the same durable

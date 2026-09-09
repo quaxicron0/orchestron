@@ -450,6 +450,19 @@ impl PermissionHandle {
             pending.remove(request_id);
         }
     }
+
+    /// Asks the user to approve a workflow / security-gate action. Uses the
+    /// same prompt UI as native tool permissions; never grants persistent
+    /// access and denies by default when no UI is attached.
+    pub async fn request_workflow_approval(
+        &self,
+        event_tx: &tokio::sync::broadcast::Sender<AgentEvent>,
+        title: String,
+        detail: String,
+    ) -> Option<PermissionDecision> {
+        self.request_external(event_tx, "workflow.approval", title, detail, false, async {})
+            .await
+    }
 }
 
 /// Test-only constructor for a standalone permission handle.

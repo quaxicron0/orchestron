@@ -1082,17 +1082,16 @@ pub(crate) fn coding_agent_options(
     }
     agent_config.fast_reasoning_effort = subagent_settings.fast_reasoning_effort;
     agent_config.orchestrator_mode = subagent_settings.orchestrator_mode;
-    agent_config.needle_enabled = crate::services::settings::load_needle_enabled();
-
-    threadlane_session::CodingAgentOptions {
+    agent_config.needle_enabled = crate::services::settings::load_needle_enabled();    threadlane_session::CodingAgentOptions {
         api_key,
         account_id,
         model,
-        work_dir,
+        work_dir: work_dir.clone(),
         session_file: Some(session_file),
         system_prompt: Default::default(),
         agent_config: Some(agent_config),
         coding_config: None,
+        workflow_host: Some(threadlane_session::workflows::host_for_project(&work_dir)),
     }
 }
 
@@ -1125,6 +1124,15 @@ impl AppState {
 
     pub(crate) fn load() -> Self {
         Self::load_from_registry(load_project_registry())
+    }
+
+    /// The shared per-project workflow host (None before a project is attached).
+    pub(crate) fn active_workflow_host(
+        &self,
+    ) -> Option<Arc<threadlane_session::workflows::WorkflowHost>> {
+        self.active_work_dir
+            .as_ref()
+            .map(|work_dir| threadlane_session::workflows::host_for_project(work_dir))
     }
 
     pub(crate) fn active_git_work_dir(&self) -> Option<PathBuf> {
@@ -3824,7 +3832,7 @@ impl AppState {
     /// Settings are held by the agent inside the runtime, so reaching them
     /// means having one — the same runtime a turn would use, so asking about
     /// settings and then sending a prompt talk to one agent, not two.
-    fn active_session_runtime(&mut self) -> Option<(Arc<SessionRuntime>, String)> {
+    pub(crate) fn active_session_runtime(&mut self) -> Option<(Arc<SessionRuntime>, String)> {
         let work_dir = self.active_work_dir.clone()?;
         let session_id = self.active_session_id.clone()?;
         let session_file = self.session_file(&work_dir, &session_id);
@@ -4662,6 +4670,7 @@ mod tests {
                 system_prompt: Default::default(),
                 agent_config: None,
                 coding_config: None,
+            workflow_host: None,
             };
             let mut original = threadlane_session::CodingAgent::new(options());
             original.set_fact("model", "gpt-4o").unwrap();
@@ -5641,6 +5650,7 @@ mod tests {
                 system_prompt: SystemPromptConfig::default(),
                 agent_config: Some(AgentConfig::default()),
                 coding_config: None,
+            workflow_host: None,
             },
             provider.clone(),
         );

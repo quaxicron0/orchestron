@@ -94,6 +94,12 @@ pub enum AgentEvent {
         matched_text: String,
         reminder: String,
     },
+    /// The agent was paused by a workflow (interception).
+    AgentPausedByWorkflow {
+        reason: String,
+    },
+    /// A paused agent resumed.
+    AgentResumedByWorkflow,
     PrewalkCompleted {
         model: String,
         message: String,

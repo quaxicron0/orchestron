@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use threadlane_mcp::McpManager;
+use log::warn;
 use threadlane_protocol::ProviderPort;
 use threadlane_provider::openai::fetch_available_models;
 use threadlane_provider::router::ProviderClient;
@@ -85,6 +86,36 @@ impl CodingAgent {
         recorder: Option<threadlane_runtime::ToolCompletionRecorder>,
     ) {
         self.agent.tool_dispatcher.tool_completion_recorder = recorder;
+    }
+
+    /// Pen-icon chat edit: durably fork the conversation at the edited
+    /// assistant message (replacement + truncation), then reload the model
+    /// context from the canonical branch so the next turn uses the edit.
+    /// Returns the durable error when the edit point is no longer forkable.
+    pub async fn edit_assistant_message(
+        &mut self,
+        original: &str,
+        replacement: &str,
+    ) -> Result<(), String> {
+        let result = if let Some(harness) = self.harness.as_mut() {
+            harness.rewrite_assistant_branch(original, replacement)
+        } else {
+            Err("session is not durable; message editing is unavailable".to_string())
+        };
+        if let Err(error) = result {
+            warn!("pen edit rejected: {error}");
+            return Err(error);
+        }
+        if let Err(error) = self.sync_turn_from_model_context().await {
+            warn!("pen edit turn refresh failed: {error}");
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// The provider client behind this session (pen-edit Side AI path).
+    pub fn provider_client(&self) -> Arc<dyn ProviderPort> {
+        self.agent.provider_client_arc()
     }
 
     async fn run_scheduled_agent_work(&mut self) {
@@ -563,6 +594,13 @@ impl CodingAgent {
         registry.register(Box::new(McpCapability {
             mcp_manager: mcp_manager.clone(),
         }));
+        if let Some(workflow_host) = options.workflow_host.clone() {
+            registry.register(Box::new(crate::workflow_capability::WorkflowCapability {
+                host: workflow_host.clone(),
+                gate: workflow_host.boundary_gate(),
+            }));
+            agent.set_boundary_gate(workflow_host.boundary_gate());
+        }
         let (_wired, errors) = registry.wire_all(&mut agent.tool_dispatcher, &agent.hook_registry);
         for error in &errors {
             eprintln!("{error}");
@@ -1646,6 +1684,7 @@ mod compaction_sync_tests {
             system_prompt: SystemPromptConfig::default(),
             agent_config: None,
             coding_config: None,
+            workflow_host: None,
         });
         let harness = agent.harness.as_mut().unwrap();
         let run_id = harness.unique_run_id("snapshot").unwrap();
@@ -1750,6 +1789,7 @@ mod compaction_sync_tests {
             system_prompt: SystemPromptConfig::default(),
             agent_config: None,
             coding_config: None,
+            workflow_host: None,
         });
         agent
             .begin_harness_run(AgentMessage::user("prompt", vec![]))
@@ -1881,6 +1921,7 @@ mod compaction_sync_tests {
                 system_prompt: SystemPromptConfig::default(),
                 agent_config: None,
                 coding_config: None,
+            workflow_host: None,
             },
             provider.clone(),
         );
@@ -2043,6 +2084,7 @@ mod compaction_sync_tests {
                 system_prompt: SystemPromptConfig::default(),
                 agent_config: Some(AgentConfig::default()),
                 coding_config: None,
+            workflow_host: None,
             },
             provider.clone(),
         );
