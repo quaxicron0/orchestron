@@ -113,6 +113,15 @@ A normal `cargo run` may be unsuitable for testing installation: update installa
 - Credential checks follow the selected model. Antigravity models require stored Antigravity OAuth credentials but must not require an OpenAI key; OpenAI models retain the existing OpenAI credential requirement.
 - Automatic session titles must route through `ProviderClient` so provider-prefixed models use their own credentials and request format. OpenCode titles use streamed Chat Completions even when an OpenAI ChatGPT/Codex account is also configured; skip the title side path for Antigravity sessions rather than consuming an OpenAI credential or permanently marking a failed Antigravity title attempt.
 
+## Workflow Engine and Agent Interception
+
+- `crates/threadlane-workflows` owns the DAG engine, trigger hub, approval gate, and hash-chained audit ledger. Session binding lives in `threadlane-session::workflows` (`WorkflowHost`, one per project root, shared across all sessions of that project via a global registry); the GPUI Workflows tab is presentation only.
+- The runtime stays workflow-agnostic: interception hooks go through the `TurnBoundaryGate` trait in `threadlane-runtime` (`boundary.rs`), and the session crate adapts `AgentInterceptor` onto it. Never add a workflows dependency to `threadlane-runtime`.
+- Boundary gates run at three seams in `TurnDriver`: before each provider request (may pause), on each streamed chunk (text-trigger feed, must stay cheap and non-blocking), and on assistant-message/tool boundaries (may rewrite). A paused turn surfaces as `AgentEvent::AgentPausedByWorkflow`.
+- Workflow approvals must flow through `PermissionHandle::request_workflow_approval` (which reuses `request_external`); unattended callers default to denial. Super mode is an explicit opt-in bypass recorded in the audit ledger with `super_mode: true` — it is a Workflows-tab toggle, not a slash command.
+- Audit records append to `<project>/.threadlane/audit/ledger.jsonl` with the SHA-256 `seq`/`prev`/`hash` chain; never write audit records outside `AuditLedger` and never log secrets into payloads.
+- Pen edits (message rewrite from the chat view or Side AI) durably fork the conversation with `SurfaceOperation::Replace` truncating the branch from the edit point; do not mutate `AgentState.messages` in place without a durable branch record, and route Side AI rewrites through the `WorkflowHost` LLM invoker.
+
 ## Background Tasks and Capabilities
 
 - `HarnessSupervisor` owns only explicit background tasks (currently `/task <prompt>`). Ordinary chat sessions continue to use the existing `SessionRuntime` path and must not be mirrored into supervisor tasks. Supervisor task status is derived from canonical harness snapshots and events; it does not own a second operation log or lane-recovery authority.

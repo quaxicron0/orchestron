@@ -142,6 +142,7 @@ flowchart TD
 | **Trajectory Inspector** | Forensic execution view showing raw canonical entries, step attempts, retries, multi-lane subagent streams, and tool correlation metadata. |
 | **Session-Scoped Plan Tracker** | Model-controlled todo lists persisted in `session_plan` records, rendered above the composer without leaking across global tasks. |
 | **Multi-Provider Routing** | First-class routing for Google Antigravity (`antigravity/`), OpenAI / Codex (PKCE device login), OpenCode (`opencode-go/`), and ACP agents (`acp/`). |
+| **Workflow Engine** | n8n-style parallel DAG workflows that intercept the main agent: pause/resume it at provider, tool, and message boundaries, rewrite its reasoning or output, and fire on chat events or text detected mid-stream — all with an approval gate and a tamper-evident audit ledger. |
 | **External ACP Agents** | Run third-party Agent Client Protocol agents (e.g. Gemini CLI, Claude Code) over stdio with full UI event streaming. |
 | **Precision File Editing** | Drift-resistant line replacement using `threadlane-hashline` line:hash anchors, preventing collision during multi-turn refactors. |
 | **Sandboxed WASI Extensions** | WebAssembly extensions for web search (`web_ext`), interactive DAP debugging (`debug_ext`), LSP assistance (`lsp_ext`), and custom tools. |
@@ -244,6 +245,49 @@ On Linux, substitute `cargo run -p threadlane-gpui` for the script in each of th
 
 ---
 
+## Workflows
+
+Threadlane ships a built-in workflow engine (`crates/threadlane-workflows`) for
+automating and policing agent sessions, exposed through the **Workflows** tab
+in the desktop app.
+
+### What workflows can do
+
+- **Run in parallel** — multiple user workflows execute concurrently on tokio
+  tasks over a shared DAG executor with a global state bus, alongside the main
+  agent loop.
+- **Trigger automatically** — fire from a button in the Workflows tab, on chat
+  events, or on text patterns detected **mid-stream** while the model is still
+  generating.
+- **Intercept the main agent** — at provider-request, tool-call, and
+  assistant-message boundaries a workflow can pause execution (`Paused_By_Workflow`),
+  inspect or rewrite the pending reasoning/output, and resume the run. The main
+  agent itself can create and run workflows through the `create_workflow`,
+  `run_workflow`, and `agent_spawn` tools.
+- **Edit messages with the Side AI** — click the pen icon on any chat message to
+  have a side AI rewrite it (or edit it yourself). Edits durably fork the
+  conversation: the canonical branch is truncated at the edit point and the
+  rewritten text becomes the new continuation.
+
+### Security model
+
+Because everything runs unsandboxed on the host machine, workflow actions are
+gated:
+
+- **Approval gate** — workflow node executions that touch the host require an
+  explicit decision through the session permission flow; unattended callers
+  default to denial.
+- **Super mode** — the Workflows tab offers an explicit approval bypass.
+  Every bypassed decision is still recorded with `super_mode: true`.
+- **Audit ledger** — all agent and workflow actions append to a hash-chained
+  JSONL ledger at `<project>/.threadlane/audit/ledger.jsonl` (SHA-256
+  `seq`/`prev`/`hash` chain). `AuditLedger::verify` reports the first tampered
+  record.
+- **Dangerous-command classification** — high-risk shell commands are flagged
+  before execution and always require approval.
+
+---
+
 ## Slash Commands
 
 Type `/` in the composer to activate command completion:
@@ -261,6 +305,8 @@ Type `/` in the composer to activate command completion:
 | `/task` | Launch an autonomous background supervisor task. |
 | `/quit` | Exit the application. |
 
+*Workflow-related controls live in the **Workflows** tab (run buttons, super-mode toggle, run history) and the pen icon on chat messages, not in slash commands.*
+
 *Discovered skills and WASI extension commands are automatically indexed into slash completion.*
 
 ---
@@ -273,7 +319,8 @@ The Threadlane workspace is modularized into focused crates:
 | --- | --- | --- |
 | `threadlane-gpui` | [`crates/threadlane-gpui`](crates/threadlane-gpui) | Native GPUI desktop application, view hierarchy, PTY terminal, and UI event loops. |
 | `threadlane-session` | [`crates/threadlane-session`](crates/threadlane-session) | Coding agent orchestration, `CodingSessionHarness`, supervisor, subagents, and ACP engine. |
-| `threadlane-runtime` | [`crates/threadlane-runtime`](crates/threadlane-runtime) | Core agent loop, `AgentHarness` V2 state machine, multi-lane reducer, and session trees. |
+| `threadlane-runtime` | [`crates/threadlane-runtime`](crates/threadlane-runtime) | Core agent loop, `AgentHarness` V2 state machine, multi-lane reducer, session trees, and workflow boundary gates. |
+| `threadlane-workflows` | [`crates/threadlane-workflows`](crates/threadlane-workflows) | Parallel DAG workflow engine, trigger hub, approval gate, and hash-chained audit ledger. |
 | `threadlane-provider` | [`crates/threadlane-provider`](crates/threadlane-provider) | Multi-provider routing (Antigravity, OpenAI/Codex, OpenCode) and streaming parsers. |
 | `threadlane-tools` | [`crates/threadlane-tools`](crates/threadlane-tools) | Workspace-contained file tools, ripgrep search, and sandboxed process execution. |
 | `threadlane-hashline` | [`crates/threadlane-hashline`](crates/threadlane-hashline) | High-precision `line:hash` anchor calculation and drift-proof text editing. |

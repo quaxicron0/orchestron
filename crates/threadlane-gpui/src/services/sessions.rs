@@ -28,6 +28,7 @@ mod tests {
                 system_prompt: Default::default(),
                 agent_config: None,
                 coding_config: None,
+                workflow_host: None,
             },
             ExecutionMode::Interactive,
         );
