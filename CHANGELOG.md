@@ -1,5 +1,136 @@
 # Changelog
 
+## [0.1.16](https://github.com/wheregmis/threadlane/compare/v0.1.15...v0.1.16) (2026-09-11)
+
+
+### Features
+
+* follow conventional commits format for generated commit messages ([728a15d](https://github.com/wheregmis/threadlane/commit/728a15df207e6ce0d2fb7ba84651f7ed655c3f32))
+* follow conventional commits format for generated commit messages ([e4a70b7](https://github.com/wheregmis/threadlane/commit/e4a70b73adc72aed874c5628c2652ac205d4fe17))
+* **gpui:** float the computer-use mirror inside the chat view ([ea27e83](https://github.com/wheregmis/threadlane/commit/ea27e839ac0324c5faa2388ac2561cad67153bd3))
+
+
+### Bug Fixes
+
+* address dynamic model review feedback ([744a216](https://github.com/wheregmis/threadlane/commit/744a2167f2243e7cf523c93ef5aba19a506d2c19))
+* **gpui:** keep the floating mirror inside the host and release its frames ([a6451dd](https://github.com/wheregmis/threadlane/commit/a6451dd47ff150c1debcdbc97143abb5f7b012d2))
+* **gpui:** keep wasmi off GPUI's 512 KiB worker stacks during hydration ([3fd90f8](https://github.com/wheregmis/threadlane/commit/3fd90f819823585f742e853406f2898ffe8a0bde))
+* preserve effort for draft and background sessions ([9ff57f7](https://github.com/wheregmis/threadlane/commit/9ff57f76d9e56824bf6140fe7c1ebc2e36973b2c))
+* preserve model and reasoning across sessions ([1ceae22](https://github.com/wheregmis/threadlane/commit/1ceae221d52d1b88a0168b74221e4784aea3f4f1))
+* preserve session reasoning effort ([6cca1fe](https://github.com/wheregmis/threadlane/commit/6cca1fe20cfe2150e19b8023bca4cb22919325aa))
+* **router:** address review feedback for commit message normalization ([85b9708](https://github.com/wheregmis/threadlane/commit/85b9708ec12b5451342d0b29f6cef302805ef41a))
+
+## [0.1.15](https://github.com/wheregmis/threadlane/compare/v0.1.14...v0.1.15) (2026-09-11)
+
+
+### Features
+
+* **session:** add macOS capture resolution modes ([8c836c2](https://github.com/wheregmis/threadlane/commit/8c836c2ec5d74d9f07ce0bb64d5e7345f860e907))
+
+## [0.1.14](https://github.com/wheregmis/threadlane/compare/v0.1.13...v0.1.14) (2026-09-10)
+
+
+### Features
+
+* add recent commands and linked GitHub issue context ([88f4400](https://github.com/wheregmis/threadlane/commit/88f440047b2aed3382434e96ef0348a8cc9117e0))
+* add recent commands and linked GitHub issue context ([69cba32](https://github.com/wheregmis/threadlane/commit/69cba32df8eee06532142bcf194fd6569c24eef1))
+* bug fixes ([09899b4](https://github.com/wheregmis/threadlane/commit/09899b4420a482aa92050a0e60029f740619bf51))
+* bug fixes ([26e67e0](https://github.com/wheregmis/threadlane/commit/26e67e05ecd2983e7dc3e903a79fb053d8440b10))
+* **chat:** add session attention badges, progress summary, and caching improvements ([e682066](https://github.com/wheregmis/threadlane/commit/e682066628bd02783ddfadf7d31b3601182bf5cf))
+
+
+### Bug Fixes
+
+* support GitHub Enterprise hosts for remote refs ([a3bf934](https://github.com/wheregmis/threadlane/commit/a3bf9348c5aa6715188dabc90b7ca4b0369db784))
+
+
+### Maintenance
+
+* refactoring alot of stuffs ([cccc100](https://github.com/wheregmis/threadlane/commit/cccc100437de178a9c76d2d81b2710f7aff0eb19))
+
+## [0.1.13](https://github.com/wheregmis/threadlane/compare/v0.1.12...v0.1.13) (2026-09-10)
+
+
+### Features
+
+* add automatic PR review feedback addressing ([0100fa6](https://github.com/wheregmis/threadlane/commit/0100fa68ca6144ba0196847c4d59b42c01358b6a))
+* **gpui:** add OpenCode and Antigravity ACP presets ([2e288e2](https://github.com/wheregmis/threadlane/commit/2e288e21129554eb9e1693537b6dd88515109e98))
+* **gpui:** normalize child process PATH on macOS ([6cf4cbc](https://github.com/wheregmis/threadlane/commit/6cf4cbc0f46df049446aea75e6b99e77ffea1d67))
+
+
+### Bug Fixes
+
+* dispatch PR review feedback to linked sessions ([1432339](https://github.com/wheregmis/threadlane/commit/1432339840ddba5030526ef8d4fbc424676b0685))
+* finish extension runs before ACP follow-ups ([beca9e3](https://github.com/wheregmis/threadlane/commit/beca9e37461e60ee0e42a8f6c39615ceecad7832))
+* **git:** show git action feedback as notifications ([8ee1ce8](https://github.com/wheregmis/threadlane/commit/8ee1ce81ce5f4013976a60cb79f9634deecd88f3))
+* **gpui:** harden PR review automation ([079babe](https://github.com/wheregmis/threadlane/commit/079babe8f2f8d977e5e8d72b848ed7b175db4259))
+* **gpui:** persist PR feedback after dispatch ([5b36deb](https://github.com/wheregmis/threadlane/commit/5b36deb64d1659332188b470e412e5fb1d62512d))
+* **gpui:** preserve system PATH when unset ([1c19c00](https://github.com/wheregmis/threadlane/commit/1c19c00cec1b65cbc1a924505f33e82664700c52))
+* initialize child process PATH ([25045b9](https://github.com/wheregmis/threadlane/commit/25045b957ea00b4db99289448d91d18cd4426813))
+* preserve subagent worktree isolation ([dbb20c3](https://github.com/wheregmis/threadlane/commit/dbb20c37d8b6852a11e988a37e3663747ca72527))
+* route /goal follow-ups through ACP agents ([ab842d9](https://github.com/wheregmis/threadlane/commit/ab842d91efdf6563b6779ed509b96ddb43649292))
+* route goal follow-ups through ACP agents ([1eccf21](https://github.com/wheregmis/threadlane/commit/1eccf21ddd9a2f32d089fe6f49f8357094068868))
+* **sidebar:** show merge icon for merged pull requests ([a1bb64d](https://github.com/wheregmis/threadlane/commit/a1bb64def9d3a8dd38b84e300ce48f0d8e2ed1d2))
+
+
+### Maintenance
+
+* **deps:** bump hotpath from 0.24.0 to 0.25.1 ([e7f1134](https://github.com/wheregmis/threadlane/commit/e7f1134a529682d979dd38f3637b021225c8dc56))
+
+## [0.1.12](https://github.com/wheregmis/threadlane/compare/v0.1.11...v0.1.12) (2026-09-09)
+
+
+### Features
+
+* **github:** automate issue branch push and draft PR creation ([50c88b1](https://github.com/wheregmis/threadlane/commit/50c88b192011a9441995f2b5c59ee1ac7c3a82fa))
+* **github:** automate issue branch push and draft PR creation ([06f0a13](https://github.com/wheregmis/threadlane/commit/06f0a13aa60765175cb8e4d14357bb3ee1f4fe9c))
+* **gpui:** preload ACP agent models and polish session archive button ([480364d](https://github.com/wheregmis/threadlane/commit/480364dda8206f9a2f28d7487cf20ce4b00fc176))
+* **gpui:** preload ACP agent models and polish session archive button ([aede862](https://github.com/wheregmis/threadlane/commit/aede8627fe822ef3596264722dc9ea4dfc2d9a67))
+
+
+### Bug Fixes
+
+* **github:** safely publish issue draft PRs ([8ff994c](https://github.com/wheregmis/threadlane/commit/8ff994c1f7309392b815b3b7c84d00ffd15a6fd2))
+* **gpui:** make ACP model picker scrollable ([658120b](https://github.com/wheregmis/threadlane/commit/658120b757395382cc45b640fa6f04dd5456a543))
+* **gpui:** unify tooltips, header tokens, and type scale ([d1c56a6](https://github.com/wheregmis/threadlane/commit/d1c56a671dcb7c30f991472a4e54d017e057eb5b))
+
+
+### Maintenance
+
+* **deps:** bump core-graphics from 0.24.0 to 0.25.0 ([b40a75d](https://github.com/wheregmis/threadlane/commit/b40a75da7af54eafc93a1123b3588ff8cda43cf1))
+* **deps:** bump core-graphics from 0.24.0 to 0.25.0 ([55f22dc](https://github.com/wheregmis/threadlane/commit/55f22dc26266988705862a3e1210fcc04cefe032))
+* **deps:** bump dirs from 6.0.0 to 7.0.0 ([80f9eb0](https://github.com/wheregmis/threadlane/commit/80f9eb05f02d96ebfadc47af6f2671c4c4d99c08))
+* **deps:** bump dirs from 6.0.0 to 7.0.0 ([d93e6ec](https://github.com/wheregmis/threadlane/commit/d93e6ec66f0386c691d1df616525845e1ce2b4da))
+* **deps:** bump gpui-component from `4833601` to `382fc28` ([29138a3](https://github.com/wheregmis/threadlane/commit/29138a367a19fcbcbe0eae7e029a7c50d1adc775))
+* **deps:** bump gpui-component from `4833601` to `382fc28` ([a3423be](https://github.com/wheregmis/threadlane/commit/a3423be359df308799e9378e00cec2d2838fda8d))
+* **deps:** bump wasmi from 1.1.0 to 2.0.0 ([9e04359](https://github.com/wheregmis/threadlane/commit/9e0435969a8796fde998ab5c9c8618afd0f17405))
+* **deps:** bump wasmi from 1.1.0 to 2.0.0 ([32c13a0](https://github.com/wheregmis/threadlane/commit/32c13a0e08127451c00cac76095c39aa0bf800a7))
+
+## [0.1.11](https://github.com/wheregmis/threadlane/compare/v0.1.10...v0.1.11) (2026-09-09)
+
+
+### Features
+
+* Add browser tools and question controls ([f8d00e9](https://github.com/wheregmis/threadlane/commit/f8d00e93028d4ea0239fbd6aac060920b2a047ba))
+* Add live computer-use mirror ([286c7c5](https://github.com/wheregmis/threadlane/commit/286c7c5e0871a0876edded682b9b6d7b5977d97a))
+* Attach screenshots to tool results ([45b42a9](https://github.com/wheregmis/threadlane/commit/45b42a9f48f40d3134160aff33278ed063bf70fa))
+* Computer Use and Embedded Browser ([a9bc1fa](https://github.com/wheregmis/threadlane/commit/a9bc1fafb25dd295541b9a4371aca4991efeb207))
+* **computer:** Add live frame polling ([236865c](https://github.com/wheregmis/threadlane/commit/236865cfb1a6436754767ee740cefd050e85d691))
+* **github:** Add project-scoped issue views ([3ce0366](https://github.com/wheregmis/threadlane/commit/3ce0366b7a27e74ae0a486ba6432f208ae930d64))
+* **gpui:** Improve control tooltips and loading states ([a0a9755](https://github.com/wheregmis/threadlane/commit/a0a9755a64c967909ec37a76a768457b7b349986))
+* **runtime:** Add tool loop guardrails ([9129d28](https://github.com/wheregmis/threadlane/commit/9129d2850fa338fa0e507d44453194e8d6196514))
+* **runtime:** Cache repeated tool reads per turn ([3cc4e47](https://github.com/wheregmis/threadlane/commit/3cc4e47a4514803ee3bc06b5654bf0eb684d7881))
+* **runtime:** Preserve failures and bust caches ([9bab533](https://github.com/wheregmis/threadlane/commit/9bab5334a129600c3b1966d69d07217b3c09de66))
+* Support targeted background computer input ([7a9c386](https://github.com/wheregmis/threadlane/commit/7a9c386120c8d9326173c68bcecbda350a9c84f0))
+
+
+### Bug Fixes
+
+* clarify computer-use approval and verification guidance ([346bc10](https://github.com/wheregmis/threadlane/commit/346bc1011b3d49b4ed029b1f4a880622518d74bc))
+* **gpui:** improve empty states and accessibility ([24809df](https://github.com/wheregmis/threadlane/commit/24809df6cd2fedd4dbbee69c69da589242d25843))
+* Improve computer-use capture handling ([6904b25](https://github.com/wheregmis/threadlane/commit/6904b2505512f9fb9b3aa033cd72ec6a497b51ec))
+* Preserve update notice dismissal state ([35084e5](https://github.com/wheregmis/threadlane/commit/35084e5955e193d81ea408f7aa329959dfdee4f6))
+
 ## [0.1.10](https://github.com/wheregmis/threadlane/compare/v0.1.9...v0.1.10) (2026-09-07)
 
 

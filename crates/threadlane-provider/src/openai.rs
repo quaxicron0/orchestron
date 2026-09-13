@@ -29,6 +29,8 @@ const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_RESPONSE_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const WS_MAX_AGE: Duration = Duration::from_secs(55 * 60);
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+use crate::credentials::SharedCodexResolver;
+use crate::model_registry::ModelInfo;
 use crate::title_generator::{
     title_payload, title_response_text, title_stream_text, TITLE_REQUEST_TIMEOUT,
 };
@@ -576,20 +578,58 @@ impl ResponseAccumulator {
     }
 }
 
-pub async fn fetch_available_models(api_key: &str, account_id: Option<&str>) -> Vec<String> {
-    let cache_key = model_cache_key(api_key, account_id);
-    let now = Instant::now();
-    let cache = MODEL_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
-    if let Some(models) = cache.lock().ok().and_then(|cache| {
-        cache
-            .get(&cache_key)
-            .and_then(|entry| fresh_models(entry, now))
-    }) {
-        return models.iter().cloned().collect();
+/// Exclusion-based filter so new chat models appear without a code change.
+/// `OPENAI_MODELS_ALLOW_EXTRA` (comma-separated substrings) can re-include a
+/// family excluded below without editing this function.
+pub(crate) fn is_chat_capable_model(id: &str) -> bool {
+    let id_lower = id.to_ascii_lowercase();
+    const EXCLUDED_PREFIXES: &[&str] = &[
+        "text-embedding-",
+        "tts-",
+        "whisper-",
+        "dall-e",
+        "omni-moderation-",
+        "computer-use-",
+    ];
+    const EXCLUDED_CONTAINS: &[&str] = &[
+        "embedding",
+        "moderation",
+        "transcribe",
+        "realtime",
+        "audio-",
+        "image-",
+    ];
+    if EXCLUDED_PREFIXES
+        .iter()
+        .any(|prefix| id_lower.starts_with(prefix))
+        || EXCLUDED_CONTAINS.iter().any(|part| id_lower.contains(part))
+    {
+        let extra = std::env::var("OPENAI_MODELS_ALLOW_EXTRA").unwrap_or_default();
+        for token in extra
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+        {
+            if id_lower.contains(&token.to_ascii_lowercase()) {
+                return true;
+            }
+        }
+        return false;
     }
+    true
+}
+
+async fn fetch_available_models_network(
+    api_key: &str,
+    account_id: Option<&str>,
+    cache_key: u64,
+    now: Instant,
+) -> Option<Vec<String>> {
+    let cache = MODEL_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut req = http_client()
         .get("https://api.openai.com/v1/models")
-        .header(AUTHORIZATION, format!("Bearer {api_key}"));
+        .header(AUTHORIZATION, format!("Bearer {api_key}"))
+        .timeout(Duration::from_secs(10));
     if let Some(account_id) = account_id {
         req = req.header("chatgpt-account-id", account_id);
     }
@@ -600,51 +640,190 @@ pub async fn fetch_available_models(api_key: &str, account_id: Option<&str>) -> 
                     let mut models: Vec<_> = data
                         .iter()
                         .filter_map(|item| item.get("id").and_then(Value::as_str))
-                        .filter(|id| {
-                            id.starts_with("gpt-")
-                                || id.starts_with("o1")
-                                || id.starts_with("o3")
-                                || id.contains("codex")
-                        })
+                        .filter(|id| is_chat_capable_model(id))
                         .map(str::to_string)
                         .collect();
-                    if !models.is_empty() {
-                        models.sort();
-                        if let Ok(mut cache) = cache.lock() {
-                            cache.insert(
-                                cache_key,
-                                ModelCacheEntry {
-                                    stored_at: now,
-                                    models: models.clone().into(),
-                                },
-                            );
-                        }
-                        return models;
+                    models.sort();
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.insert(
+                            cache_key,
+                            ModelCacheEntry {
+                                stored_at: now,
+                                models: models.clone().into(),
+                            },
+                        );
                     }
+                    return Some(models);
                 }
             }
         }
     }
-    vec![
-        "gpt-5.6-luna".to_string(),
-        "gpt-5.4".to_string(),
-        "gpt-5.4-mini".to_string(),
-        "gpt-5.5".to_string(),
-        "gpt-5.6-sol".to_string(),
-        "gpt-5.6-terra".to_string(),
-        "gpt-5.3-codex-spark".to_string(),
-        "gpt-4o".to_string(),
-        "gpt-4o-mini".to_string(),
-    ]
+    None
+}
+
+pub async fn fetch_available_models(api_key: &str, account_id: Option<&str>) -> Vec<String> {
+    try_fetch_available_models(api_key, account_id)
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn try_fetch_available_models(
+    api_key: &str,
+    account_id: Option<&str>,
+) -> Option<Vec<String>> {
+    let cache_key = model_cache_key(api_key, account_id);
+    let now = Instant::now();
+    let cache = MODEL_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Some(models) = cache.lock().ok().and_then(|cache| {
+        cache
+            .get(&cache_key)
+            .and_then(|entry| fresh_models(entry, now))
+    }) {
+        return Some(models.iter().cloned().collect());
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        fetch_available_models_network(api_key, account_id, cache_key, now).await
+    } else {
+        let api_key = api_key.to_string();
+        let account_id = account_id.map(str::to_string);
+        let handle = crate::exec::get_runtime().spawn(async move {
+            fetch_available_models_network(&api_key, account_id.as_deref(), cache_key, now).await
+        });
+        handle.await.ok().flatten()
+    }
+}
+
+/// Codex model inventory and capabilities, not the general ChatGPT web picker.
+pub async fn fetch_subscription_models(access_token: &str, account_id: Option<&str>) -> Vec<ModelInfo> {
+    try_fetch_subscription_models(access_token, account_id)
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn try_fetch_subscription_models(
+    access_token: &str,
+    account_id: Option<&str>,
+) -> Option<Vec<ModelInfo>> {
+    if access_token.trim().is_empty() {
+        return None;
+    }
+    let access_token = access_token.to_string();
+    let account_id = account_id.map(str::to_string);
+    if tokio::runtime::Handle::try_current().is_ok() {
+        fetch_subscription_models_inner(&access_token, account_id.as_deref()).await
+    } else {
+        // GPUI background tasks have no Tokio reactor; hyper panics there.
+        match crate::exec::get_runtime()
+            .spawn(async move {
+                fetch_subscription_models_inner(&access_token, account_id.as_deref()).await
+            })
+            .await
+        {
+            Ok(models) => models,
+            Err(_) => None,
+        }
+    }
+}
+
+fn parse_subscription_models(value: &Value) -> Vec<ModelInfo> {
+    value
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|model| model.get("visibility").and_then(Value::as_str) == Some("list"))
+        .filter_map(|model| {
+            let id = model.get("slug")?.as_str()?.trim();
+            if id.is_empty() || !is_chat_capable_model(id) {
+                return None;
+            }
+            let levels = model
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array);
+            let mut supported_efforts: Vec<String> = levels
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level.get("effort").and_then(Value::as_str))
+                .filter(|effort| !effort.trim().is_empty())
+                .map(str::to_owned)
+                .collect();
+            // An explicit empty list means no reasoning; absent metadata is unknown.
+            if levels.is_some() && supported_efforts.is_empty() {
+                supported_efforts.push("off".into());
+            }
+            Some(ModelInfo {
+                id: id.into(),
+                label: model
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .into(),
+                provider: Some("openai".into()),
+                context_window: model
+                    .get("context_window")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize),
+                supported_efforts,
+                default_effort: model
+                    .get("default_reasoning_level")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+async fn fetch_subscription_models_inner(
+    access_token: &str,
+    account_id: Option<&str>,
+) -> Option<Vec<ModelInfo>> {
+    if access_token.trim().is_empty() {
+        return None;
+    };
+    // Catalog visibility is gated by Codex client compatibility, not Threadlane's version.
+    let client_version = std::env::var("CODEX_CLIENT_VERSION").unwrap_or_else(|_| "0.154.0".into());
+    let mut request = http_client()
+        .get("https://chatgpt.com/backend-api/codex/models")
+        .query(&[("client_version", client_version.as_str())])
+        .header(AUTHORIZATION, format!("Bearer {access_token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("OpenAI-Beta", "responses=experimental")
+        .header("originator", "threadlane")
+        .timeout(Duration::from_secs(10));
+    if let Some(account_id) = account_id {
+        request = request.header("ChatGPT-Account-Id", account_id);
+    }
+    let response = request.send().await;
+    let Ok(response) = response else {
+        return None;
+    };
+    if !response.status().is_success() {
+        return None;
+    }
+    let Ok(value) = response.json::<Value>().await else {
+        return None;
+    };
+    Some(parse_subscription_models(&value))
+}
+
+#[derive(Clone, Debug, Default)]
+struct OpenAICredentials {
+    api_key: String,
+    account_id: Option<String>,
+    codex_account_id: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct OpenAIClient {
-    api_key: String,
-    account_id: Option<String>,
-    codex_account_id: Option<String>,
+    /// Shared across clones so a mid-session model switch rotates the key
+    /// for in-flight turn loops, background workers, and title requests at
+    /// once. Without this, switching from e.g. an Antigravity model to an
+    /// OpenAI one keeps sending the Google OAuth token to `api.openai.com`
+    /// (401 `invalid_api_key`).
+    credentials: Arc<StdMutex<OpenAICredentials>>,
     client: reqwest::Client,
     codex_ws: Arc<Mutex<CodexWsState>>,
+    codex_accounts: SharedCodexResolver,
 }
 
 enum WsResult {
@@ -658,27 +837,98 @@ enum WsResult {
 }
 
 impl OpenAIClient {
+    /// Test constructor without stored credentials: tokens are used as-is.
+    #[cfg(test)]
     pub(crate) fn new(api_key: String, account_id: Option<String>) -> Self {
-        let codex_account_id = (account_id.is_some() || api_key.starts_with("ey"))
-            .then(|| threadlane_auth::openai_auth::codex_account_id_for_token(&api_key))
-            .flatten();
-        Self {
+        Self::new_with_resolver(
             api_key,
             account_id,
-            codex_account_id,
+            Arc::new(crate::credentials::NoopCodexResolver),
+        )
+    }
+
+    pub(crate) fn new_with_resolver(
+        api_key: String,
+        account_id: Option<String>,
+        codex_accounts: SharedCodexResolver,
+    ) -> Self {
+        let codex_account_id = (account_id.is_some() || api_key.starts_with("ey"))
+            .then(|| codex_accounts.account_id_for_token(&api_key))
+            .flatten();
+        Self {
+            credentials: Arc::new(StdMutex::new(OpenAICredentials {
+                api_key,
+                account_id,
+                codex_account_id,
+            })),
             client: http_client().clone(),
             codex_ws: Arc::new(Mutex::new(CodexWsState::new())),
+            codex_accounts,
+        }
+    }
+
+    fn credentials(&self) -> OpenAICredentials {
+        self.credentials
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Current signing pair, for rebuilding this client around a new resolver.
+    pub(crate) fn credentials_pair(&self) -> (String, Option<String>) {
+        let credentials = self.credentials();
+        (credentials.api_key, credentials.account_id)
+    }
+
+    /// Rotate the credential used for subsequent OpenAI-branch requests.
+    /// Called when the session model changes providers mid-task (slash
+    /// `/model`, picker rebuilds skip this by constructing fresh clients,
+    /// prewalk handoffs). A changed account identity also drops the cached
+    /// Codex websocket, whose handshake embeds the previous Bearer token.
+    pub(crate) fn refresh_credentials(&self, api_key: String, account_id: Option<String>) {
+        let codex_account_id = (account_id.is_some() || api_key.starts_with("ey"))
+            .then(|| self.codex_accounts.account_id_for_token(&api_key))
+            .flatten();
+        let rotated_account = {
+            let mut guard = match self.credentials.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            let rotated = guard.account_id != account_id
+                || guard.codex_account_id != codex_account_id;
+            *guard = OpenAICredentials {
+                api_key,
+                account_id,
+                codex_account_id,
+            };
+            rotated
+        };
+        if rotated_account {
+            // Best-effort: the next request reconnects. Deliberately not
+            // awaited — rotation must stay callable from sync contexts.
+            if let Ok(mut state) = self.codex_ws.try_lock() {
+                state.socket = None;
+                state.session_key = None;
+                state.opened_at = None;
+            }
         }
     }
 
     pub(crate) fn is_codex(&self) -> bool {
-        self.account_id.is_some() || self.api_key.starts_with("ey")
+        let credentials = self.credentials();
+        credentials.account_id.is_some() || credentials.api_key.starts_with("ey")
     }
 
     async fn access_token(&self) -> Result<String, String> {
-        match self.codex_account_id.as_deref() {
-            Some(id) => threadlane_auth::openai_auth::get_valid_codex_account_token(id).await,
-            None => Ok(self.api_key.clone()),
+        let credentials = self.credentials();
+        match credentials.codex_account_id.as_deref() {
+            Some(id) => {
+                self.codex_accounts
+                    .valid_token_for_account(id)
+                    .await
+            }
+            None => Ok(credentials.api_key.clone()),
         }
     }
 
@@ -702,7 +952,7 @@ impl OpenAIClient {
                 format!("Bearer {}", self.access_token().await?),
             )
             .header(CONTENT_TYPE, "application/json");
-        if let Some(account_id) = &self.account_id {
+        if let Some(account_id) = &self.credentials().account_id {
             request = request.header("chatgpt-account-id", account_id);
         }
         if is_codex {
@@ -799,7 +1049,7 @@ impl OpenAIClient {
             HeaderValue::from_str(&format!("Bearer {}", self.access_token().await?))
                 .map_err(|error| error.to_string())?;
         headers.insert("authorization", authorization);
-        if let Some(account_id) = &self.account_id {
+        if let Some(account_id) = &self.credentials().account_id {
             headers.insert(
                 "chatgpt-account-id",
                 HeaderValue::from_str(account_id).map_err(|error| error.to_string())?,
@@ -1080,7 +1330,7 @@ impl OpenAIClient {
             .post(url)
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .header(CONTENT_TYPE, "application/json");
-        if let Some(account_id) = &self.account_id {
+        if let Some(account_id) = &self.credentials().account_id {
             request = request.header("chatgpt-account-id", account_id);
         }
         if is_codex {
@@ -1314,10 +1564,10 @@ fn extract_deferred_text(value: &Value) -> Option<String> {
 mod tests {
     use super::{
         api_error_details, clamp_prompt_cache_key, continuation_payload, fresh_models,
-        parse_chat_usage, parse_responses_text_delta, parse_responses_usage, title_payload,
-        title_response_text, title_stream_text, CodexWsState, Continuation, ModelCacheEntry,
-        OpenAIClient, ProviderUsage, ResponseAccumulator, StreamEvent, MODEL_CACHE_TTL,
-        OPENAI_PROMPT_CACHE_KEY_MAX_CHARS,
+        parse_chat_usage, parse_responses_text_delta, parse_responses_usage,
+        parse_subscription_models, title_payload, title_response_text, title_stream_text,
+        CodexWsState, Continuation, ModelCacheEntry, OpenAIClient, ProviderUsage,
+        ResponseAccumulator, StreamEvent, MODEL_CACHE_TTL, OPENAI_PROMPT_CACHE_KEY_MAX_CHARS,
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -1338,6 +1588,43 @@ mod tests {
                 "content":[{"type":"output_text","text":"answer"}]
             })],
         }
+    }
+
+    #[test]
+    fn subscription_models_keep_codex_capabilities_and_hide_internal_models() {
+        let value = json!({
+            "models": [
+                {"slug": "future-codex", "display_name": "Future Codex", "visibility": "list",
+                 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}],
+                 "default_reasoning_level": "low"},
+                {"slug": "no-thinking", "visibility": "list", "supported_reasoning_levels": []},
+                {"slug": "hidden", "visibility": "hide"},
+                {"slug": "unknown", "visibility": "list"}
+            ]
+        });
+        let models = parse_subscription_models(&value);
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].label, "Future Codex");
+        assert_eq!(models[0].supported_efforts, ["low", "ultra"]);
+        assert_eq!(models[0].default_effort.as_deref(), Some("low"));
+        assert_eq!(models[1].supported_efforts, ["off"]);
+        assert!(models[2].supported_efforts.is_empty());
+        assert!(parse_subscription_models(&json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn refresh_credentials_rotates_signing_key_for_all_clones() {
+        let client = OpenAIClient::new("sk-test".into(), None);
+        assert!(!client.is_codex());
+        let clone = client.clone();
+        clone.refresh_credentials("eyJhbGciOiJIUzI1NiJ9.test".into(), Some("acc-1".into()));
+        // The shared cell makes the rotation visible through every clone,
+        // including in-flight turn loops holding an older Arc.
+        assert!(client.is_codex());
+        assert_eq!(
+            client.access_token().await.unwrap(),
+            "eyJhbGciOiJIUzI1NiJ9.test"
+        );
     }
 
     #[test]
@@ -1655,5 +1942,16 @@ mod tests {
         }));
         assert_eq!(code, "model_not_found");
         assert_eq!(message, "missing");
+    }
+
+    #[test]
+    fn chat_model_filter_accepts_new_models_without_code_changes() {
+        use super::is_chat_capable_model;
+        assert!(is_chat_capable_model("gpt-5.6-luna"));
+        assert!(is_chat_capable_model("gpt-99-new"));
+        assert!(is_chat_capable_model("o4-mini"));
+        assert!(!is_chat_capable_model("text-embedding-3-small"));
+        assert!(!is_chat_capable_model("tts-1"));
+        assert!(!is_chat_capable_model("whisper-1"));
     }
 }

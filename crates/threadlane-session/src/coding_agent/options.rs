@@ -1,3 +1,4 @@
+use crate::browser::BrowserBridge;
 use crate::system_prompt::SystemPromptConfig;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -20,6 +21,9 @@ pub struct CodingAgentOptions {
     /// Shared per-project workflow host. When present, the agent installs
     /// the workflow boundary gate and exposes workflow tools to the model.
     pub workflow_host: Option<Arc<crate::workflows::WorkflowHost>>,
+    /// Handle to the embedded browser panel. Unavailable in headless/test
+    /// contexts; the browser tools then report a helpful error.
+    pub browser: BrowserBridge,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,8 +1,13 @@
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::InteractiveElement;
 use gpui::*;
 
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::DialogButtonProps;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -13,6 +18,185 @@ use gpui_component::{Icon, IconName, Selectable, Sizable, WindowExt};
 
 use crate::app::{actions::AppAction, controller};
 use crate::state::{AppState, SessionAttention, SessionInfo, TrajectoryEntry};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionRemovalKind {
+    Archive,
+    Remove,
+}
+
+impl SessionRemovalKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Archive => "Archive session?",
+            Self::Remove => "Remove session?",
+        }
+    }
+
+    fn description(self, session_id: &str) -> String {
+        match self {
+            Self::Archive => format!("This removes session {session_id} from the active list."),
+            Self::Remove => format!("This permanently removes session {session_id}."),
+        }
+    }
+
+    fn action_prefix(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Remove => "remove",
+        }
+    }
+
+    fn button_props(self) -> DialogButtonProps {
+        match self {
+            Self::Archive => DialogButtonProps::default()
+                .ok_text("Archive")
+                .show_cancel(true),
+            Self::Remove => DialogButtonProps::default()
+                .ok_text("Remove")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true),
+        }
+    }
+
+    fn dispatch_action(
+        self,
+        work_dir: PathBuf,
+        session_id: String,
+        delete_worktree: bool,
+    ) -> AppAction {
+        match self {
+            Self::Archive => AppAction::SettleSession {
+                work_dir,
+                session_id,
+                delete_worktree,
+            },
+            Self::Remove => AppAction::RemoveSession {
+                work_dir,
+                session_id,
+                delete_worktree,
+            },
+        }
+    }
+}
+
+fn open_session_removal_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    model: Entity<AppState>,
+    work_dir: PathBuf,
+    session_id: String,
+    is_worktree: bool,
+    git_branch: Option<String>,
+    kind: SessionRemovalKind,
+) {
+    let delete_worktree = Rc::new(Cell::new(true));
+    window.open_alert_dialog(cx, {
+        let model = model.clone();
+        let work_dir = work_dir.clone();
+        let session_id = session_id.clone();
+        let delete_worktree = delete_worktree.clone();
+        move |alert, _window, _cx| {
+            let model = model.clone();
+            let work_dir = work_dir.clone();
+            let session_id = session_id.clone();
+            let delete_worktree = delete_worktree.clone();
+            let mut alert = alert
+                .title(kind.title())
+                .description(kind.description(&session_id))
+                .button_props(kind.button_props());
+
+            if is_worktree {
+                let delete_worktree_click = delete_worktree.clone();
+                let model_click = model.clone();
+                let label = if let Some(branch) = &git_branch {
+                    format!("Delete associated worktree ({branch})")
+                } else {
+                    "Delete associated worktree".to_string()
+                };
+                alert = alert.child(
+                    div().pt_2().child(
+                        Checkbox::new(SharedString::from(format!(
+                            "{}-delete-worktree-{}",
+                            kind.action_prefix(),
+                            session_id
+                        )))
+                        .checked(delete_worktree.get())
+                        .label(label)
+                        .on_click(move |checked, _window, cx| {
+                            delete_worktree_click.set(*checked);
+                            model_click.update(cx, |_state, cx| {
+                                cx.notify();
+                            });
+                        }),
+                    ),
+                );
+            }
+
+            alert.on_ok(move |_event, _window, cx| {
+                let delete_worktree_val = if is_worktree {
+                    delete_worktree.get()
+                } else {
+                    false
+                };
+                model.update(cx, |state, cx| {
+                    controller::dispatch(
+                        state,
+                        kind.dispatch_action(
+                            work_dir.clone(),
+                            session_id.clone(),
+                            delete_worktree_val,
+                        ),
+                    );
+                    cx.notify();
+                });
+                true
+            })
+        }
+    });
+}
+
+fn open_archive_session_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    model: Entity<AppState>,
+    work_dir: PathBuf,
+    session_id: String,
+    is_worktree: bool,
+    git_branch: Option<String>,
+) {
+    open_session_removal_dialog(
+        window,
+        cx,
+        model,
+        work_dir,
+        session_id,
+        is_worktree,
+        git_branch,
+        SessionRemovalKind::Archive,
+    );
+}
+
+fn open_remove_session_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    model: Entity<AppState>,
+    work_dir: PathBuf,
+    session_id: String,
+    is_worktree: bool,
+    git_branch: Option<String>,
+) {
+    open_session_removal_dialog(
+        window,
+        cx,
+        model,
+        work_dir,
+        session_id,
+        is_worktree,
+        git_branch,
+        SessionRemovalKind::Remove,
+    );
+}
 
 fn safe_file_stem(title: &str) -> String {
     let stem = title
@@ -223,6 +407,7 @@ pub struct SidebarView {
     history_fingerprint: u64,
     /// Flattened, sorted rows cached per fingerprint for the virtual list.
     history_cache: Option<(u64, Vec<HistoryRow>)>,
+    attention_filter: Option<SessionAttention>,
     history_list_state: ListState,
     _subscriptions: Vec<Subscription>,
 }
@@ -297,7 +482,9 @@ fn sidebar_fingerprint(state: &AppState, now: u64) -> u64 {
     state.active_session_id.hash(&mut hasher);
     state.workspace_page.hash(&mut hasher);
     state.sidebar_project_filter.hash(&mut hasher);
-    state.search_query.trim().to_lowercase().hash(&mut hasher);
+    for byte in state.search_query.trim().bytes() {
+        hasher.write_u8(byte.to_ascii_lowercase());
+    }
     (now / 60).hash(&mut hasher);
     for project in &state.projects {
         project.name.hash(&mut hasher);
@@ -307,11 +494,11 @@ fn sidebar_fingerprint(state: &AppState, now: u64) -> u64 {
                 .hash(&mut hasher);
         }
     }
-    let mut git_work_dirs: Vec<&std::path::PathBuf> = state.git_statuses.keys().collect();
-    git_work_dirs.sort();
-    for work_dir in git_work_dirs {
+    // Hash-map iteration is stable between notifications unless the map changes;
+    // avoiding temporary sorted key vectors keeps streaming notifications cheap.
+    for (work_dir, status) in &state.git_statuses {
         work_dir.hash(&mut hasher);
-        if let Some(pr) = state.git_statuses[work_dir].pr.as_ref() {
+        if let Some(pr) = status.pr.as_ref() {
             pr.number.hash(&mut hasher);
             pr.state.hash(&mut hasher);
             pr.is_draft.hash(&mut hasher);
@@ -321,9 +508,7 @@ fn sidebar_fingerprint(state: &AppState, now: u64) -> u64 {
             pr.passing_checks.hash(&mut hasher);
         }
     }
-    let mut git_prs: Vec<_> = state.git_prs.iter().collect();
-    git_prs.sort_by(|left, right| left.0.cmp(right.0));
-    for ((work_dir, branch), pr) in git_prs {
+    for ((work_dir, branch), pr) in &state.git_prs {
         work_dir.hash(&mut hasher);
         branch.hash(&mut hasher);
         if let Some(pr) = pr {
@@ -417,6 +602,7 @@ impl SidebarView {
             model,
             search_input,
             history_fingerprint,
+            attention_filter: None,
             history_cache: None,
             history_list_state: ListState::new(0, ListAlignment::Top, px(72.0)),
             _subscriptions: vec![sub1, sub2],
@@ -431,20 +617,31 @@ impl SidebarView {
             .flex_col()
             .gap_0p5()
             .px_3()
-            .pt(px(48.0))
+            .pt(crate::theme::WINDOW_CONTROLS_CLEARANCE)
             .pb_1()
             .bg(theme.title_bar)
             .child(
                 Button::new("new-task-btn")
                     .icon(IconName::Plus)
-                    .label("New Task")
-                    .ghost()
+                    .label("New Session")
+                    .outline()
+                    .small()
                     .w_full()
+                    .justify_between()
+                    .tooltip("Start a new session (⌘N)")
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py(px(0.5))
+                            .rounded_sm()
+                            .bg(theme.muted)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("⌘N"),
+                    )
                     .on_click(move |_event, window, cx| {
-                        window.dispatch_action(
-                            Box::new(crate::screens::workspace::BeginNewTask),
-                            cx,
-                        );
+                        window
+                            .dispatch_action(Box::new(crate::screens::workspace::BeginNewTask), cx);
                     }),
             )
             .child(
@@ -503,6 +700,7 @@ impl SidebarView {
                     Button::new("sidebar-project-filter")
                         .icon(IconName::Folder)
                         .label(selected_label)
+                        .tooltip("Filter sessions by project")
                         .dropdown_caret(true)
                         .selected(true)
                         .w_full()
@@ -569,7 +767,7 @@ impl SidebarView {
             .bg(theme.title_bar)
     }
 
-    fn render_history_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_history_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().colors;
         let state = self.model.read(cx);
         let session_count = state
@@ -583,6 +781,24 @@ impl SidebarView {
             })
             .map(|project| project.sessions.len())
             .sum::<usize>();
+        let mut attention_counts = [0usize; 3];
+        for project in &state.projects {
+            if state
+                .sidebar_project_filter
+                .as_ref()
+                .is_some_and(|selected| &project.work_dir != selected)
+            {
+                continue;
+            }
+            for session in &project.sessions {
+                match state.session_attention(session) {
+                    SessionAttention::NeedsYou => attention_counts[0] += 1,
+                    SessionAttention::Working => attention_counts[1] += 1,
+                    SessionAttention::Ready => attention_counts[2] += 1,
+                    SessionAttention::Idle => {}
+                }
+            }
+        }
 
         div()
             .flex()
@@ -614,6 +830,35 @@ impl SidebarView {
                             .child(session_count.to_string()),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children([
+                        (SessionAttention::NeedsYou, attention_counts[0], theme.warning),
+                        (SessionAttention::Working, attention_counts[1], theme.primary),
+                        (SessionAttention::Ready, attention_counts[2], theme.success),
+                    ]
+                    .into_iter()
+                    .map(|(attention, count, color)| {
+                        let selected = self.attention_filter == Some(attention);
+                        Button::new(format!("sidebar-filter-{}", attention.label()))
+                            .label(format!("{} {}", count, attention.label()))
+                            .xsmall()
+                            .ghost()
+                            .selected(selected)
+                            .text_color(color)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.attention_filter = if this.attention_filter == Some(attention) {
+                                    None
+                                } else {
+                                    Some(attention)
+                                };
+                                cx.notify();
+                            }))
+                    })),
+            )
     }
 
     fn render_session_card(
@@ -630,19 +875,19 @@ impl SidebarView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(3.0))
-                    .px_1()
+                    .gap(px(3.5))
+                    .px_1p5()
+                    .py(px(0.5))
                     .rounded_full()
-                    .bg(theme.warning.opacity(0.12))
+                    .bg(theme.warning.opacity(0.15))
                     .text_color(theme.warning)
-                    .child(Icon::new(IconName::Info).xsmall())
+                    .child(div().size(px(6.0)).rounded_full().bg(theme.warning))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .child(attention.label()),
                     )
-                    .group_hover("session-card", |style| style.opacity(0.0))
                     .into_any_element(),
             ),
             SessionAttention::Working => Some(
@@ -650,10 +895,11 @@ impl SidebarView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.0))
-                    .px_1()
+                    .gap(px(3.5))
+                    .px_1p5()
+                    .py(px(0.5))
                     .rounded_full()
-                    .bg(theme.primary.opacity(0.08))
+                    .bg(theme.primary.opacity(0.12))
                     .text_color(theme.primary)
                     .child(Spinner::new().xsmall().color(theme.primary))
                     .child(
@@ -662,7 +908,6 @@ impl SidebarView {
                             .font_weight(FontWeight::MEDIUM)
                             .child(attention.label()),
                     )
-                    .group_hover("session-card", |style| style.opacity(0.0))
                     .into_any_element(),
             ),
             SessionAttention::Ready => Some(
@@ -670,19 +915,19 @@ impl SidebarView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(3.0))
-                    .px_1()
+                    .gap(px(3.5))
+                    .px_1p5()
+                    .py(px(0.5))
                     .rounded_full()
                     .bg(theme.success.opacity(0.12))
                     .text_color(theme.success)
-                    .child(Icon::new(IconName::CircleCheck).xsmall())
+                    .child(div().size(px(6.0)).rounded_full().bg(theme.success))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .child(attention.label()),
                     )
-                    .group_hover("session-card", |style| style.opacity(0.0))
                     .into_any_element(),
             ),
             SessionAttention::Idle => None,
@@ -719,12 +964,16 @@ impl SidebarView {
         let context_work_dir = session.work_dir.clone();
         let context_session_id = session.id.clone();
         let context_model = self.model.clone();
+        let context_is_worktree = session.is_worktree;
+        let context_git_branch = session.git_branch.clone();
         let copy_session_file = session.session_file.display().to_string();
         let export_log_source = session.session_file.clone();
         let export_trajectory_title = session.title.clone();
         let quick_settle_model = self.model.clone();
         let quick_settle_work_dir = session.work_dir.clone();
         let quick_settle_session_id = session.id.clone();
+        let quick_settle_is_worktree = session.is_worktree;
+        let quick_settle_git_branch = session.git_branch.clone();
         let time_ago = format_time_ago(session.updated_at, now_unix_secs());
         let project = self
             .model
@@ -749,29 +998,33 @@ impl SidebarView {
             let is_closed = state_upper == "CLOSED";
             let tooltip = pr_status_tooltip(&pr);
 
-            let (pr_bg, pr_fg, pr_label) = if is_merged {
+            let (pr_bg, pr_fg, pr_label, pr_icon) = if is_merged {
                 (
                     theme.success.opacity(0.18),
                     theme.success,
                     format!("#{}", pr.number),
+                    Icon::default().path("icons/git/branch.svg"),
                 )
             } else if is_draft {
                 (
                     theme.secondary,
                     theme.muted_foreground,
                     format!("#{}", pr.number),
+                    Icon::default().path("icons/git/compare.svg"),
                 )
             } else if is_closed {
                 (
                     theme.danger.opacity(0.12),
                     theme.danger,
                     format!("#{}", pr.number),
+                    Icon::default().path("icons/git/compare.svg"),
                 )
             } else {
                 (
                     theme.primary.opacity(0.12),
                     theme.primary,
                     format!("#{}", pr.number),
+                    Icon::default().path("icons/git/compare.svg"),
                 )
             };
 
@@ -784,7 +1037,7 @@ impl SidebarView {
                         .gap(px(2.0))
                         .px_1()
                         .py(px(0.5))
-                        .rounded(px(3.0))
+                        .rounded_sm()
                         .bg(theme.danger.opacity(0.12))
                         .text_color(theme.danger)
                         .child(IconName::Close)
@@ -799,7 +1052,7 @@ impl SidebarView {
                         .gap(px(2.0))
                         .px_1()
                         .py(px(0.5))
-                        .rounded(px(3.0))
+                        .rounded_sm()
                         .bg(theme.warning.opacity(0.12))
                         .text_color(theme.warning)
                         .child(IconName::Asterisk)
@@ -814,7 +1067,7 @@ impl SidebarView {
                         .gap(px(2.0))
                         .px_1()
                         .py(px(0.5))
-                        .rounded(px(3.0))
+                        .rounded_sm()
                         .bg(theme.success.opacity(0.12))
                         .text_color(theme.success)
                         .child(IconName::CircleCheck)
@@ -832,7 +1085,7 @@ impl SidebarView {
                     .gap(px(2.0))
                     .px_1()
                     .py(px(0.5))
-                    .rounded(px(3.0))
+                    .rounded_sm()
                     .bg(theme.secondary)
                     .text_color(theme.muted_foreground)
                     .child(
@@ -854,7 +1107,7 @@ impl SidebarView {
                         "session-pr-{}-{}",
                         session.id, pr.number
                     )))
-                    .icon(Icon::default().path("icons/git/compare.svg"))
+                    .icon(pr_icon)
                     .label(pr_label)
                     .tooltip(tooltip)
                     .ghost()
@@ -895,12 +1148,13 @@ impl SidebarView {
         }
 
         if session.is_worktree {
+            let branch_display = session.git_branch.as_deref().unwrap_or("worktree");
             let (background, foreground, tooltip) = if session.worktree_available {
                 (
                     theme.secondary,
                     theme.muted_foreground,
                     format!(
-                        "Local worktree\nChecked out at {}",
+                        "Local worktree on branch '{branch_display}'\nChecked out at {}",
                         session.runtime_work_dir.display()
                     ),
                 )
@@ -909,7 +1163,7 @@ impl SidebarView {
                     theme.warning.opacity(0.12),
                     theme.warning,
                     format!(
-                        "Worktree unavailable\nNot checked out locally\nRecorded path: {}\nSession history remains available",
+                        "Worktree unavailable\nBranch: '{branch_display}'\nNot checked out locally\nRecorded path: {}\nSession history remains available",
                         session.runtime_work_dir.display()
                     ),
                 )
@@ -920,6 +1174,7 @@ impl SidebarView {
                     session.id
                 )))
                 .icon(Icon::default().path("icons/git/branch.svg"))
+                .label(branch_display.to_string())
                 .tooltip(tooltip)
                 .ghost()
                 .xsmall()
@@ -996,55 +1251,55 @@ impl SidebarView {
                                     "session-title-{}",
                                     session.id
                                 )))
-                                    .debug_selector({
-                                        let id = session.id.clone();
-                                        move || format!("session-title-{id}")
-                                    })
-                                    .accessibility_label(session_title.clone())
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_0()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        title_model.update(cx, |state, cx| {
-                                            controller::dispatch(
-                                                state,
-                                                AppAction::SelectSession {
-                                                    work_dir: title_work_dir.clone(),
-                                                    session_id: title_session_id.clone(),
-                                                },
-                                            );
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .font_weight(if is_active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(title_color)
-                                            .truncate()
-                                            .child(session_title),
-                                    ),
+                                .debug_selector({
+                                    let id = session.id.clone();
+                                    move || format!("session-title-{id}")
+                                })
+                                .accessibility_label(session_title.clone())
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .flex_1()
+                                .min_w_0()
+                                .px_0()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, cx| {
+                                    title_model.update(cx, |state, cx| {
+                                        controller::dispatch(
+                                            state,
+                                            AppAction::SelectSession {
+                                                work_dir: title_work_dir.clone(),
+                                                session_id: title_session_id.clone(),
+                                            },
+                                        );
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_weight(if is_active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(title_color)
+                                        .truncate()
+                                        .child(session_title),
+                                ),
                             )
                             .child(
                                 div()
                                     .relative()
                                     .flex_none()
                                     .flex()
-                                    .w(px(76.0))
                                     .items_center()
                                     .justify_end()
+                                    .gap_1()
                                     .child(
                                         div()
                                             .flex()
@@ -1058,9 +1313,6 @@ impl SidebarView {
                                                         .text_color(theme.muted_foreground)
                                                         .child(time_ago),
                                                 )
-                                            })
-                                            .group_hover("session-card", |style| {
-                                                style.opacity(0.0)
                                             }),
                                     )
                                     .child(
@@ -1068,17 +1320,13 @@ impl SidebarView {
                                             "settle-session-{}",
                                             session.id
                                         )))
-                                        .label("Archive")
+                                        .icon(Icon::default().path("icons/archive.svg"))
                                         .ghost()
                                         .xsmall()
-                                        .compact()
-                                        .bg(theme.secondary)
-                                        .absolute()
-                                        .right(px(0.0))
-                                        .top(px(0.0))
-                                            .opacity(0.0)
-                                            .group_hover("session-card", |style| style.opacity(1.0))
-                                            .focus_visible(|style| style.opacity(1.0))
+                                        .accessibility_label("Archive session")
+                                        .opacity(0.0)
+                                        .group_hover("session-card", |style| style.opacity(1.0))
+                                        .focus_visible(|style| style.opacity(1.0))
                                         .tooltip("Archive session")
                                         // The card selects a session on mouse-down. Keep action buttons from
                                         // bubbling that event, otherwise archiving first selects the row and
@@ -1087,18 +1335,31 @@ impl SidebarView {
                                             cx.stop_propagation();
                                         })
                                         .on_click(
-                                            move |_event, _window, cx| {
-                                                quick_settle_model.update(cx, |state, cx| {
-                                                    controller::dispatch(
-                                                        state,
-                                                        AppAction::SettleSession {
-                                                            work_dir: quick_settle_work_dir.clone(),
-                                                            session_id: quick_settle_session_id
-                                                                .clone(),
-                                                        },
+                                            move |_event, window, cx| {
+                                                if quick_settle_is_worktree {
+                                                    open_archive_session_dialog(
+                                                        window,
+                                                        cx,
+                                                        quick_settle_model.clone(),
+                                                        quick_settle_work_dir.clone(),
+                                                        quick_settle_session_id.clone(),
+                                                        true,
+                                                        quick_settle_git_branch.clone(),
                                                     );
-                                                    cx.notify();
-                                                });
+                                                } else {
+                                                    quick_settle_model.update(cx, |state, cx| {
+                                                        controller::dispatch(
+                                                            state,
+                                                            AppAction::SettleSession {
+                                                                work_dir: quick_settle_work_dir.clone(),
+                                                                session_id: quick_settle_session_id
+                                                                    .clone(),
+                                                                delete_worktree: false,
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    });
+                                                }
                                             },
                                         ),
                                     ),
@@ -1135,9 +1396,13 @@ impl SidebarView {
                 let settle_model = context_model.clone();
                 let settle_work_dir = context_work_dir.clone();
                 let settle_session_id = context_session_id.clone();
+                let settle_is_worktree = context_is_worktree;
+                let settle_git_branch = context_git_branch.clone();
                 let remove_model = context_model.clone();
                 let remove_work_dir = context_work_dir.clone();
                 let remove_session_id = context_session_id.clone();
+                let remove_is_worktree = context_is_worktree;
+                let remove_git_branch = context_git_branch.clone();
 
                 menu.item(PopupMenuItem::new("Open Session").on_click(
                     move |_event, _window, cx| {
@@ -1278,150 +1543,67 @@ impl SidebarView {
                 .separator()
                 .item(
                     PopupMenuItem::new("Archive Session").on_click(move |_event, window, cx| {
-                        let model = settle_model.clone();
-                        let work_dir = settle_work_dir.clone();
-                        let session_id = settle_session_id.clone();
-                        window.open_alert_dialog(cx, {
-                            let model = model.clone();
-                            let work_dir = work_dir.clone();
-                            let session_id = session_id.clone();
-                            move |alert, _window, _cx| {
-                                let model = model.clone();
-                                let work_dir = work_dir.clone();
-                                let session_id = session_id.clone();
-                                alert
-                                    .title("Archive session?")
-                                    .description(format!(
-                                        "This removes session {session_id} from the active list."
-                                    ))
-                                    .show_cancel(true)
-                                    .on_ok(move |_event, _window, cx| {
-                                        model.update(cx, |state, cx| {
-                                            controller::dispatch(
-                                                state,
-                                                AppAction::SettleSession {
-                                                    work_dir: work_dir.clone(),
-                                                    session_id: session_id.clone(),
-                                                },
-                                            );
-                                            cx.notify();
-                                        });
-                                        true
-                                    })
-                            }
-                        });
+                        open_archive_session_dialog(
+                            window,
+                            cx,
+                            settle_model.clone(),
+                            settle_work_dir.clone(),
+                            settle_session_id.clone(),
+                            settle_is_worktree,
+                            settle_git_branch.clone(),
+                        );
                     }),
                 )
                 .separator()
                 .item(
                     PopupMenuItem::new("Remove Session").on_click(move |_event, window, cx| {
-                        let model = remove_model.clone();
-                        let work_dir = remove_work_dir.clone();
-                        let session_id = remove_session_id.clone();
-                        window.open_alert_dialog(cx, {
-                            let model = model.clone();
-                            let work_dir = work_dir.clone();
-                            let session_id = session_id.clone();
-                            move |alert, _window, _cx| {
-                                let model = model.clone();
-                                let work_dir = work_dir.clone();
-                                let session_id = session_id.clone();
-                                alert
-                                    .title("Remove session?")
-                                    .description(format!(
-                                        "This permanently removes session {session_id}."
-                                    ))
-                                    .button_props(
-                                        DialogButtonProps::default()
-                                            .ok_text("Remove")
-                                            .ok_variant(ButtonVariant::Danger)
-                                            .show_cancel(true),
-                                    )
-                                    .on_ok(move |_event, _window, cx| {
-                                        model.update(cx, |state, cx| {
-                                            controller::dispatch(
-                                                state,
-                                                AppAction::RemoveSession {
-                                                    work_dir: work_dir.clone(),
-                                                    session_id: session_id.clone(),
-                                                },
-                                            );
-                                            cx.notify();
-                                        });
-                                        true
-                                    })
-                            }
-                        });
+                        open_remove_session_dialog(
+                            window,
+                            cx,
+                            remove_model.clone(),
+                            remove_work_dir.clone(),
+                            remove_session_id.clone(),
+                            remove_is_worktree,
+                            remove_git_branch.clone(),
+                        );
                     }),
                 )
             })
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let github_model = self.model.clone();
         let settings_model = self.model.clone();
         let theme = cx.theme().colors;
-        let github_selected =
-            self.model.read(cx).workspace_page == crate::state::WorkspacePage::GitHub;
         let settings_selected =
             self.model.read(cx).workspace_page == crate::state::WorkspacePage::Settings;
 
-        div()
-            .flex_none()
-            .px_3()
-            .py_2()
-            .child(
-                Button::new("sidebar-github")
-                    .debug_selector(|| "sidebar-github".into())
-                    .accessibility_label("GitHub")
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_start()
-                            .gap_2()
-                            .child(IconName::Github)
-                            .child("GitHub"),
-                    )
-                    .ghost()
-                    .selected(github_selected)
-                    .w_full()
-                    .justify_start()
-                    .text_color(theme.muted_foreground)
-                    .on_click(move |_event, _window, cx| {
-                        github_model.update(cx, |state, cx| {
-                            controller::dispatch(state, AppAction::OpenGitHub);
-                            cx.notify();
-                        });
-                    }),
-            )
-            .child(
-                Button::new("sidebar-settings")
-                    .debug_selector(|| "sidebar-settings".into())
-                    .accessibility_label("Settings")
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_start()
-                            .gap_2()
-                            .child(IconName::Settings)
-                            .child("Settings"),
-                    )
-                    .ghost()
-                    .selected(settings_selected)
-                    .w_full()
-                    .justify_start()
-                    .text_color(theme.muted_foreground)
-                    .on_click(move |_event, _window, cx| {
-                        settings_model.update(cx, |state, cx| {
-                            controller::dispatch(state, AppAction::OpenSettings);
-                            cx.notify();
-                        });
-                    }),
-            )
+        div().flex_none().px_3().py_2().child(
+            Button::new("sidebar-settings")
+                .debug_selector(|| "sidebar-settings".into())
+                .accessibility_label("Settings")
+                .tooltip("Open settings")
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_start()
+                        .gap_2()
+                        .child(IconName::Settings)
+                        .child("Settings"),
+                )
+                .ghost()
+                .selected(settings_selected)
+                .w_full()
+                .justify_start()
+                .text_color(theme.muted_foreground)
+                .on_click(move |_event, _window, cx| {
+                    settings_model.update(cx, |state, cx| {
+                        controller::dispatch(state, AppAction::OpenSettings);
+                        cx.notify();
+                    });
+                }),
+        )
     }
 
     /// Filter, group, and sort sessions for the history list. Only runs when
@@ -1450,7 +1632,11 @@ impl SidebarView {
             {
                 continue;
             }
-            sessions.push((session.clone(), state.session_attention(session)));
+            let attention = state.session_attention(session);
+            if self.attention_filter.is_some_and(|filter| filter != attention) {
+                continue;
+            }
+            sessions.push((session.clone(), attention));
         }
         flatten_history_sessions(sessions, now)
     }
@@ -1501,7 +1687,13 @@ impl SidebarView {
         let query = state.search_query.trim().to_lowercase();
         let now = now_unix_secs();
 
-        let fingerprint = sidebar_fingerprint(state, now);
+        let mut fingerprint = sidebar_fingerprint(state, now);
+        if let Some(filter) = self.attention_filter {
+            use std::hash::{Hash, Hasher};
+            let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
+            filter.label().hash(&mut filter_hasher);
+            fingerprint ^= filter_hasher.finish();
+        }
         self.history_fingerprint = fingerprint;
         let cache_matches = self
             .history_cache
@@ -1609,7 +1801,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_task_title_and_navigation_support_keyboard_activation(cx: &mut gpui::TestAppContext) {
+    fn sidebar_task_title_and_navigation_support_keyboard_activation(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::state::{AppState, WorkspacePage};
         use gpui::*;
         use std::{cell::Cell, rc::Rc};
@@ -1692,7 +1886,7 @@ mod tests {
         }
 
         cx.update(|window, cx| window.focus_next(cx)); // Archive remains separate.
-        for page in [WorkspacePage::GitHub, WorkspacePage::Settings] {
+        for page in [WorkspacePage::Settings] {
             cx.update(|window, cx| {
                 window.focus_next(cx);
                 window.draw(cx).clear(cx);

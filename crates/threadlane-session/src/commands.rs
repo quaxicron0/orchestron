@@ -1,6 +1,31 @@
-use crate::capabilities_catalog::CapabilityCatalog;
 use std::path::Path;
 use threadlane_runtime::AgentRuntime;
+use threadlane_wasi::packages::{ExtensionManager, ExtensionRecord};
+
+/// Extension inventory backing slash-command discovery. Lives here (rather
+/// than as a separate module) because `available_slash_commands` below is its
+/// only consumer: commands contributed by enabled WASI extensions.
+#[derive(Debug, Clone)]
+struct CapabilityCatalog {
+    extensions: Vec<ExtensionRecord>,
+}
+
+impl CapabilityCatalog {
+    fn discover(project_root: Option<&Path>) -> Self {
+        let global_threadlane_dir =
+            threadlane_wasi::packages::default_global_threadlane_dir();
+        let extensions = ExtensionManager::new(
+            global_threadlane_dir,
+            project_root.map(Path::to_path_buf),
+        )
+        .discover();
+        Self { extensions }
+    }
+
+    fn extensions(&self) -> &[ExtensionRecord] {
+        &self.extensions
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCommandInfo {
@@ -14,7 +39,7 @@ fn builtin_commands() -> Vec<SlashCommandInfo> {
         ("model", "Switch model, or show the current one"),
         (
             "prewalk",
-            "Explore and land first working edit, then hand off to fast model (/prewalk <objective>)",
+            "Plan with frontier model, land first edit, auto-handoff to fast model (/prewalk <objective>)",
         ),
         ("compact", "Compact the conversation context"),
         ("session", "Show session info"),
@@ -99,7 +124,10 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<CommandAction> {
     }
 }
 
-pub(crate) async fn execute_slash_command(action: CommandAction, agent: &mut AgentRuntime) -> String {
+pub(crate) async fn execute_slash_command(
+    action: CommandAction,
+    agent: &mut AgentRuntime,
+) -> String {
     match action {
         CommandAction::SwitchModel(new_model) => {
             if new_model.is_empty() {
@@ -118,7 +146,7 @@ pub(crate) async fn execute_slash_command(action: CommandAction, agent: &mut Age
         }
         CommandAction::Prewalk(objective) => {
             if objective.trim().is_empty() {
-                "Usage: /prewalk <task objective> to explore, land the first edit, and transition to fast model.".to_string()
+                "Usage: /prewalk <task objective> to plan, land the first edit behind an update_plan todo gate, and auto-handoff to the fast model.".to_string()
             } else {
                 format!("Prewalk initiated for: {}", objective.trim())
             }

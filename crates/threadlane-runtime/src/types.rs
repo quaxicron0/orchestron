@@ -1,16 +1,12 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use threadlane_protocol::RuntimeToolCall as ToolCall;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentToolDefinition {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub parameters: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strict: Option<bool>,
-}
+// Message and tool-schema contract types live in `threadlane-protocol` so the
+// provider layer shares them without depending on the runtime. They are
+// re-exported here so existing `threadlane_runtime::` paths keep working.
+pub use threadlane_protocol::{
+    AgentMessage, AgentToolCall, AgentToolDefinition, DeferredHandle, ImageAttachment,
+    ReasoningEffort,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,141 +30,6 @@ pub struct SessionPlan {
     pub items: Vec<PlanItem>,
 }
 
-impl AgentToolDefinition {
-    pub fn new(name: impl Into<String>, description: impl Into<String>, parameters: Value) -> Self {
-        Self {
-            name: name.into(),
-            description: Some(description.into()),
-            parameters,
-            strict: None,
-        }
-    }
-
-    /// Renders the nested function schema expected by Chat Completions.
-    pub(crate) fn to_chat_completions_tool(&self) -> Value {
-        let mut function = Map::new();
-        function.insert("name".into(), self.name.clone().into());
-        if let Some(description) = &self.description {
-            function.insert("description".into(), description.clone().into());
-        }
-        function.insert("parameters".into(), self.parameters.clone());
-        if let Some(strict) = self.strict {
-            function.insert("strict".into(), strict.into());
-        }
-
-        serde_json::json!({
-            "type": "function",
-            "function": function,
-        })
-    }
-
-    /// Renders the flat function schema expected by the Codex Responses API.
-    pub fn to_codex_responses_tool(&self) -> Value {
-        let mut tool = Map::new();
-        tool.insert("type".into(), "function".into());
-        tool.insert("name".into(), self.name.clone().into());
-        if let Some(description) = &self.description {
-            tool.insert("description".into(), description.clone().into());
-        }
-        tool.insert("parameters".into(), self.parameters.clone());
-        if let Some(strict) = self.strict {
-            tool.insert("strict".into(), strict.into());
-        }
-        Value::Object(tool)
-    }
-
-    /// Accepts either the nested Chat Completions shape or the flat Responses shape.
-    pub fn from_provider_schema(schema: &Value) -> Result<Self, String> {
-        let schema = schema
-            .as_object()
-            .ok_or_else(|| "Tool schema must be a JSON object".to_string())?;
-        if schema.get("type").and_then(Value::as_str) != Some("function") {
-            return Err("Tool schema type must be 'function'".to_string());
-        }
-
-        let function = match schema.get("function") {
-            Some(value) => value
-                .as_object()
-                .ok_or_else(|| "Tool schema 'function' must be an object".to_string())?,
-            None => schema,
-        };
-        let name = function
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| "Tool schema requires a non-empty name".to_string())?;
-        let parameters = function
-            .get("parameters")
-            .cloned()
-            .ok_or_else(|| format!("Tool schema '{name}' requires parameters"))?;
-        let description = function
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let strict = function.get("strict").and_then(Value::as_bool);
-
-        Ok(Self {
-            name: name.to_string(),
-            description,
-            parameters,
-            strict,
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningEffort {
-    Off,
-    Minimal,
-    Low,
-    #[default]
-    Medium,
-    High,
-    XHigh,
-    Max,
-}
-
-impl ReasoningEffort {
-    pub(crate) fn as_api_str(self) -> Option<&'static str> {
-        match self {
-            Self::Off => None,
-            Self::Minimal => Some("minimal"),
-            Self::Low => Some("low"),
-            Self::Medium => Some("medium"),
-            Self::High => Some("high"),
-            Self::XHigh => Some("xhigh"),
-            Self::Max => Some("max"),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Minimal => "Minimal",
-            Self::Low => "Low",
-            Self::Medium => "Medium",
-            Self::High => "High",
-            Self::XHigh => "XHigh",
-            Self::Max => "Max",
-        }
-    }
-
-    pub fn from_label(label: &str) -> Option<Self> {
-        let label = label.strip_prefix("Thinking: ").unwrap_or(label).trim();
-        match label.to_ascii_lowercase().as_str() {
-            "off" | "none" => Some(Self::Off),
-            "minimal" => Some(Self::Minimal),
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            "xhigh" => Some(Self::XHigh),
-            "max" => Some(Self::Max),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolExecutionMode {
@@ -185,110 +46,11 @@ pub enum QueueMode {
     OneAtATime,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImageAttachment {
-    pub display_name: String,
-    pub data_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeferredHandle {
-    handle_id: String,
-    provider: String,
-    model: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentUsageSummary {
     input_tokens: u64,
     output_tokens: u64,
     total_subagents: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "role", rename_all = "snake_case")]
-pub enum AgentMessage {
-    System {
-        content: String,
-    },
-    User {
-        content: String,
-    },
-    UserWithImages {
-        content: String,
-        images: Vec<ImageAttachment>,
-    },
-    Assistant {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tool_calls: Option<Vec<ToolCall>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        stop_reason: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        deferred_handle: Option<DeferredHandle>,
-    },
-    Tool {
-        tool_call_id: String,
-        name: String,
-        content: String,
-        #[serde(default)]
-        is_error: bool,
-        #[serde(default)]
-        terminate: bool,
-    },
-    Custom {
-        custom_type: String,
-        payload: Value,
-    },
-}
-
-impl PartialEq for AgentMessage {
-    fn eq(&self, other: &Self) -> bool {
-        serde_json::to_value(self).ok() == serde_json::to_value(other).ok()
-    }
-}
-
-impl AgentMessage {
-    pub fn user(content: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
-        let content = content.into();
-        if images.is_empty() {
-            Self::User { content }
-        } else {
-            Self::UserWithImages { content, images }
-        }
-    }
-
-    pub(crate) fn is_user(&self) -> bool {
-        matches!(self, Self::User { .. } | Self::UserWithImages { .. })
-    }
-
-    pub fn same_user_message(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::User { content: left }, Self::User { content: right }) => left == right,
-            (
-                Self::UserWithImages {
-                    content: left_content,
-                    images: left_images,
-                },
-                Self::UserWithImages {
-                    content: right_content,
-                    images: right_images,
-                },
-            ) => left_content == right_content && left_images == right_images,
-            _ => false,
-        }
-    }
-
-    pub fn role_str(&self) -> &'static str {
-        match self {
-            AgentMessage::System { .. } => "system",
-            AgentMessage::User { .. } | AgentMessage::UserWithImages { .. } => "user",
-            AgentMessage::Assistant { .. } => "assistant",
-            AgentMessage::Tool { .. } => "tool",
-            AgentMessage::Custom { .. } => "custom",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -315,19 +77,33 @@ impl TokenUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentToolCall {
-    pub id: String,
-    pub name: String,
-    pub(crate) arguments: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentToolResult {
     pub tool_call_id: String,
     pub name: String,
     pub content: String,
     pub is_error: bool,
     pub(crate) terminate: bool,
+    /// Model-visible images attached by the tool. Serialized inline so the
+    /// durable transcript reproduces the exact provider-visible context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+}
+
+/// Rich tool output: text plus optional model-visible images. Executors keep
+/// returning plain strings; only image-producing tools build this directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub content: String,
+    pub images: Vec<ImageAttachment>,
+}
+
+impl From<String> for ToolOutput {
+    fn from(content: String) -> Self {
+        Self {
+            content,
+            images: Vec::new(),
+        }
+    }
 }
 
 impl AgentToolResult {
@@ -352,6 +128,7 @@ impl AgentToolResult {
             content: content.into(),
             is_error,
             terminate: false,
+            images: Vec::new(),
         }
     }
 }
@@ -387,26 +164,41 @@ impl ModelRoles {
     }
 }
 
-/// Orchestration mode governing automatic /prewalk engagement.
+/// Orchestration mode governing explicit /prewalk engagement.
+///
+/// Prewalk is off by default (oh-my-pi parity): it is a one-shot handoff from
+/// the active model to a faster/cheaper model after planning reaches
+/// implementation. It is armed explicitly via `/prewalk` or `Always` mode;
+/// there is no LLM intent classifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OrchestratorMode {
-    /// Automatically engage /prewalk on actionable coding tasks if a fast model is available.
-    #[default]
+    /// Deprecated: previously ran an LLM intent classifier. Now behaves as
+    /// `Off` (direct execution) to preserve deserialization of old configs
+    /// without paying classifier latency/cost.
+    #[serde(alias = "auto")]
     Auto,
-    /// Always engage /prewalk on all incoming prompts.
+    /// Arm prewalk on all incoming prompts.
     Always,
     /// Direct execution only (explicit /prewalk command required).
+    #[default]
     Off,
 }
 
 impl OrchestratorMode {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Complex Tasks)",
+            // Auto is retained only for backward compat; it no longer engages.
+            Self::Auto => "Off (Manual /prewalk)",
             Self::Always => "Always",
             Self::Off => "Off (Manual /prewalk)",
         }
+    }
+
+    /// Whether this mode arms prewalk automatically. `Auto` is intentionally
+    /// inert (see variant docs).
+    pub fn arms_automatically(&self) -> bool {
+        matches!(self, Self::Always)
     }
 }
 
@@ -431,6 +223,7 @@ pub struct TurnState {
     pub messages: Vec<AgentMessage>,
     pub model: String,
     pub reasoning_effort: ReasoningEffort,
+    pub project_root: Option<std::path::PathBuf>,
 }
 
 impl TurnState {

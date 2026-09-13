@@ -2,10 +2,12 @@
 // HarnessSupervisor is publicly exported but most methods are currently
 // exercised only in tests; dead-code warnings are intentionally suppressed.
 #![allow(dead_code)]
+#[cfg(test)]
+use crate::browser::BrowserBridge;
 use crate::coding_agent::harness::CodingSessionHarness;
 use crate::coding_agent::{CodingAgentOptions, SubagentCancellationGuard};
 use crate::controller::{ExecutionMode, SessionController};
-use crate::project_registry::{
+use threadlane_project::{
     load_project_registry_from, merge_and_save_project_registry_to, ProjectRecord,
 };
 use log::error;
@@ -1527,6 +1529,7 @@ mod tests {
             agent_config: None,
             coding_config: None,
             workflow_host: None,
+            browser: BrowserBridge::unavailable(),
         });
 
         let results = agent
@@ -1572,7 +1575,8 @@ mod tests {
                     system_prompt: Default::default(),
                     agent_config: None,
                     coding_config: None,
-            workflow_host: None,
+                    workflow_host: None,
+                    browser: BrowserBridge::unavailable(),
                 },
             )
             .unwrap();
@@ -1792,7 +1796,8 @@ mod tests {
                     system_prompt: Default::default(),
                     agent_config: None,
                     coding_config: None,
-            workflow_host: None,
+                    workflow_host: None,
+                    browser: BrowserBridge::unavailable(),
                 },
             )
             .unwrap();
@@ -2177,6 +2182,7 @@ mod tests {
                     content: "ok".into(),
                     is_error: false,
                     terminate: false,
+                    images: Vec::new(),
                 },
                 surface_op: threadlane_runtime::harness::SurfaceOperation::Append,
                 terminate: false,
@@ -2194,6 +2200,7 @@ mod tests {
                     content: "ok".into(),
                     is_error: false,
                     terminate: false,
+                    images: Vec::new(),
                 },
             )
             .unwrap();

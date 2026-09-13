@@ -123,6 +123,7 @@ impl AgentRuntime {
             messages: Vec::new(),
             model,
             reasoning_effort: Default::default(),
+            project_root: None,
         }));
 
         Self {
@@ -1085,6 +1086,7 @@ mod tests {
                 content: "contents".into(),
                 is_error: false,
                 terminate: false,
+                images: Vec::new(),
             },
             AgentMessage::UserWithImages {
                 content: "inspect".into(),

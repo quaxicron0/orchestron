@@ -5,11 +5,12 @@
 //! trait encapsulates these differences so the agent runtime can remain
 //! provider-agnostic.
 //!
-//! The free functions `convert_to_llm` and `convert_to_codex_llm` live here
-//! and are also re-exported from `loop_engine` for backward compatibility.
+//! The free functions `convert_to_llm` and `convert_to_codex_llm` live in
+//! `threadlane_provider::convert` and are re-exported from the crate root
+//! for backward compatibility.
 
-use crate::compaction::compaction_checkpoint_text;
 use crate::types::{AgentMessage, AgentToolDefinition, AgentToolResult, TokenUsage, TurnState};
+use threadlane_provider::convert::{convert_to_codex_llm, convert_to_llm};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::fmt;
@@ -96,7 +97,13 @@ impl ProviderAdapter for ChatCompletionsAdapter {
         if let Some(key) = prompt_cache_key {
             chat_payload["prompt_cache_key"] = key.into();
         }
-        if let Some(effort) = state.reasoning_effort.as_api_str() {
+        if let Some(effort) =
+            crate::model_registry::effective_api_effort(
+                &state.model,
+                state.reasoning_effort,
+                state.project_root.as_deref(),
+            )
+        {
             chat_payload["reasoning_effort"] = effort.into();
         }
         chat_payload
@@ -146,7 +153,13 @@ impl ProviderAdapter for CodexResponsesAdapter {
         if let Some(key) = prompt_cache_key {
             codex_payload["prompt_cache_key"] = key.into();
         }
-        if let Some(effort) = state.reasoning_effort.as_api_str() {
+        if let Some(effort) =
+            crate::model_registry::effective_api_effort(
+                &state.model,
+                state.reasoning_effort,
+                state.project_root.as_deref(),
+            )
+        {
             codex_payload["reasoning"] = serde_json::json!({
                 "effort": effort,
                 "summary": "auto"
@@ -230,248 +243,6 @@ fn default_adapter_for(format: PayloadFormat) -> Arc<dyn ProviderAdapter> {
         PayloadFormat::ChatCompletions => Arc::new(ChatCompletionsAdapter),
         PayloadFormat::Codex => Arc::new(CodexResponsesAdapter),
     }
-}
-
-// ── Message conversion helpers ──────────────────────────────────────────
-
-pub(crate) fn normalized_tool_call_id(id: &str, empty_index: usize) -> String {
-    if id.is_empty() {
-        format!("call_{empty_index}")
-    } else {
-        id.to_string()
-    }
-}
-
-/// Converts agent messages into the standard Chat Completions message array.
-pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Value> {
-    let messages = normalize_tool_call_ids(messages);
-    messages
-        .iter()
-        .filter_map(|msg| match msg {
-            AgentMessage::System { content } => Some(serde_json::json!({
-                "role": "system",
-                "content": content
-            })),
-            AgentMessage::User { content } => Some(serde_json::json!({
-                "role": "user",
-                "content": content
-            })),
-            AgentMessage::UserWithImages { content, images } => {
-                let mut parts = Vec::new();
-                if !content.trim().is_empty() {
-                    parts.push(serde_json::json!({
-                        "type": "text",
-                        "text": content
-                    }));
-                }
-                parts.extend(images.iter().map(|image| {
-                    serde_json::json!({
-                        "type": "image_url",
-                        "image_url": {
-                            "url": image.data_url,
-                            "detail": "auto"
-                        }
-                    })
-                }));
-                Some(serde_json::json!({
-                    "role": "user",
-                    "content": parts
-                }))
-            }
-            AgentMessage::Assistant {
-                content,
-                tool_calls,
-                ..
-            } => {
-                let mut map = serde_json::Map::new();
-                map.insert("role".into(), "assistant".into());
-                if let Some(c) = content {
-                    map.insert("content".into(), c.clone().into());
-                }
-                if let Some(t) = tool_calls {
-                    map.insert(
-                        "tool_calls".into(),
-                        serde_json::to_value(t).unwrap_or_default(),
-                    );
-                }
-                Some(Value::Object(map))
-            }
-            AgentMessage::Tool {
-                tool_call_id,
-                name,
-                content,
-                ..
-            } => {
-                let id_str = if tool_call_id.is_empty() {
-                    "call_0"
-                } else {
-                    tool_call_id
-                };
-                Some(serde_json::json!({
-                    "role": "tool",
-                    "tool_call_id": id_str,
-                    "name": name,
-                    "content": content
-                }))
-            }
-            AgentMessage::Custom { .. } => compaction_checkpoint_text(msg).map(|checkpoint| {
-                serde_json::json!({
-                    "role": "user",
-                    "content": format!("<context-checkpoint>\n{checkpoint}\n</context-checkpoint>")
-                })
-            }),
-        })
-        .collect()
-}
-
-/// Converts agent messages into the Codex Responses (instructions, input items) format.
-pub fn convert_to_codex_llm(messages: &[AgentMessage]) -> (String, Vec<Value>) {
-    let messages = normalize_tool_call_ids(messages);
-    let mut instructions = String::new();
-    let mut items = Vec::new();
-
-    for msg in &messages {
-        match msg {
-            AgentMessage::System { content } => {
-                if !instructions.is_empty() {
-                    instructions.push_str("\n\n");
-                }
-                instructions.push_str(content);
-            }
-            AgentMessage::User { content } => {
-                items.push(serde_json::json!({
-                    "type": "message",
-                    "role": "user",
-                    "content": [{ "type": "input_text", "text": content }]
-                }));
-            }
-            AgentMessage::UserWithImages { content, images } => {
-                let mut parts = Vec::new();
-                if !content.trim().is_empty() {
-                    parts.push(serde_json::json!({
-                        "type": "input_text",
-                        "text": content
-                    }));
-                }
-                parts.extend(images.iter().map(|image| {
-                    serde_json::json!({
-                        "type": "input_image",
-                        "image_url": image.data_url,
-                        "detail": "auto"
-                    })
-                }));
-                items.push(serde_json::json!({
-                    "type": "message",
-                    "role": "user",
-                    "content": parts
-                }));
-            }
-            AgentMessage::Assistant {
-                content,
-                tool_calls,
-                ..
-            } => {
-                if let Some(c) = content {
-                    if !c.trim().is_empty() {
-                        items.push(serde_json::json!({
-                            "type": "message",
-                            "role": "assistant",
-                            "content": [{ "type": "output_text", "text": c }]
-                        }));
-                    }
-                }
-                if let Some(t_calls) = tool_calls {
-                    for tc in t_calls {
-                        items.push(serde_json::json!({
-                            "type": "function_call",
-                            "call_id": tc.id,
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments
-                        }));
-                    }
-                }
-            }
-            AgentMessage::Tool {
-                tool_call_id,
-                content,
-                ..
-            } => {
-                items.push(serde_json::json!({
-                    "type": "function_call_output",
-                    "call_id": tool_call_id,
-                    "output": content
-                }));
-            }
-            AgentMessage::Custom { .. } => {
-                if let Some(checkpoint) = compaction_checkpoint_text(msg) {
-                    items.push(serde_json::json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": [{
-                            "type": "input_text",
-                            "text": format!("<context-checkpoint>\n{checkpoint}\n</context-checkpoint>")
-                        }]
-                    }));
-                }
-            }
-        }
-    }
-
-    (instructions, items)
-}
-
-fn normalize_tool_call_ids(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    let mut tool_index = 0;
-    messages
-        .iter()
-        .map(|message| match message {
-            AgentMessage::Assistant {
-                content,
-                tool_calls: Some(tool_calls),
-                stop_reason,
-                deferred_handle,
-            } => {
-                tool_index = 0;
-                AgentMessage::Assistant {
-                    content: content.clone(),
-                    tool_calls: Some(
-                        tool_calls
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, call)| {
-                                let mut call = call.clone();
-                                call.id = normalized_tool_call_id(&call.id, idx);
-                                call
-                            })
-                            .collect(),
-                    ),
-                    stop_reason: stop_reason.clone(),
-                    deferred_handle: deferred_handle.clone(),
-                }
-            }
-            AgentMessage::Tool {
-                tool_call_id,
-                name,
-                content,
-                is_error,
-                terminate,
-            } => {
-                let normalized = normalized_tool_call_id(tool_call_id, tool_index);
-                tool_index += 1;
-                AgentMessage::Tool {
-                    tool_call_id: normalized,
-                    name: name.clone(),
-                    content: content.clone(),
-                    is_error: *is_error,
-                    terminate: *terminate,
-                }
-            }
-            other => {
-                tool_index = 0;
-                other.clone()
-            }
-        })
-        .collect()
 }
 
 // ── Recorder type aliases ───────────────────────────────────────────────
@@ -647,11 +418,12 @@ mod tests {
         let state = TurnState {
             system_prompt: "system".into(),
             messages: Vec::new(),
-            model: "gpt-4o".into(),
+            model: "test-reasoning-model".into(),
             reasoning_effort: ReasoningEffort::High,
+            project_root: None,
         };
         let payload = adapter.build_payload(&state, &[], None);
-        assert_eq!(payload["model"], "gpt-4o");
+        assert_eq!(payload["model"], "test-reasoning-model");
         assert_eq!(payload["reasoning_effort"], "high");
         assert!(payload["stream"].as_bool().unwrap());
     }
@@ -664,11 +436,83 @@ mod tests {
             messages: Vec::new(),
             model: "gpt-5.6-luna".into(),
             reasoning_effort: ReasoningEffort::Low,
+            project_root: None,
         };
         let payload = adapter.build_payload(&state, &[], None);
         assert_eq!(payload["model"], "gpt-5.6-luna");
         assert_eq!(payload["reasoning"]["effort"], "low");
         assert_eq!(payload["reasoning"]["summary"], "auto");
+    }
+
+    #[test]
+    fn adapters_enforce_discovered_reasoning_capabilities() {
+        use crate::model_registry::{ModelInfo, update_discovered_models};
+        let id = "test-dynamic-capabilities";
+        let mut info = ModelInfo {
+            id: id.into(),
+            label: id.into(),
+            provider: None,
+            context_window: None,
+            supported_efforts: vec!["low".into(), "ultra".into()],
+            default_effort: Some("low".into()),
+        };
+        let state = TurnState {
+            system_prompt: String::new(),
+            messages: vec![],
+            model: id.into(),
+            reasoning_effort: ReasoningEffort::High,
+            project_root: None,
+        };
+        update_discovered_models("test", vec![info.clone()]);
+        assert_eq!(
+            ChatCompletionsAdapter.build_payload(&state, &[], None)["reasoning_effort"],
+            "low"
+        );
+        info.supported_efforts = vec!["off".into()];
+        update_discovered_models("test", vec![info.clone()]);
+        assert!(
+            ChatCompletionsAdapter
+                .build_payload(&state, &[], None)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        assert!(
+            CodexResponsesAdapter
+                .build_payload(&state, &[], None)
+                .get("reasoning")
+                .is_none()
+        );
+        info.supported_efforts = vec!["none".into()];
+        update_discovered_models("test", vec![info]);
+        assert_eq!(
+            CodexResponsesAdapter.build_payload(&state, &[], None)["reasoning"]["effort"],
+            "none"
+        );
+    }
+
+    #[test]
+    fn adapter_uses_project_reasoning_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".threadlane")).unwrap();
+        std::fs::write(
+            dir.path().join(".threadlane/models.json"),
+            r#"[{"id":"project-model","label":"Project","supported_efforts":["off"]}]"#,
+        )
+        .unwrap();
+        let state = TurnState {
+            system_prompt: String::new(),
+            messages: vec![],
+            model: "project-model".into(),
+            reasoning_effort: ReasoningEffort::High,
+            project_root: Some(dir.path().into()),
+        };
+
+        assert!(
+            ChatCompletionsAdapter
+                .build_payload(&state, &[], None)
+                .get("reasoning_effort")
+                .is_none()
+        );
     }
 
     #[test]
@@ -679,6 +523,7 @@ mod tests {
             messages: Vec::new(),
             model: "test-model".into(),
             reasoning_effort: ReasoningEffort::default(),
+            project_root: None,
         };
 
         let chat = router.build_payload(PayloadFormat::ChatCompletions, &state, &[], None);
@@ -712,6 +557,7 @@ mod tests {
             ],
             model: "test-model".into(),
             reasoning_effort: ReasoningEffort::default(),
+            project_root: None,
         };
 
         let codex = router.build_payload(PayloadFormat::Codex, &state, &[], None);
@@ -733,6 +579,7 @@ mod tests {
             }],
             model: "test-model".into(),
             reasoning_effort: ReasoningEffort::default(),
+            project_root: None,
         };
 
         let codex = router.build_payload(PayloadFormat::Codex, &state, &[], None);
@@ -862,6 +709,7 @@ mod normalize_tool_arguments_tests {
                 content: "one".into(),
                 is_error: false,
                 terminate: false,
+                images: Vec::new(),
             },
             AgentMessage::Tool {
                 tool_call_id: String::new(),
@@ -869,6 +717,7 @@ mod normalize_tool_arguments_tests {
                 content: "two".into(),
                 is_error: false,
                 terminate: false,
+                images: Vec::new(),
             },
         ];
 
@@ -915,6 +764,7 @@ mod normalize_tool_arguments_tests {
                 content: "one".into(),
                 is_error: false,
                 terminate: false,
+                images: Vec::new(),
             },
             AgentMessage::Tool {
                 tool_call_id: String::new(),
@@ -922,10 +772,59 @@ mod normalize_tool_arguments_tests {
                 content: "two".into(),
                 is_error: false,
                 terminate: false,
+                images: Vec::new(),
             },
         ];
 
         let chat = convert_to_llm(&messages);
         assert_eq!(chat[2]["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn tool_images_translate_to_provider_parts() {
+        use crate::types::ImageAttachment;
+        let messages = vec![AgentMessage::Tool {
+            tool_call_id: "call-1".into(),
+            name: "computer_screenshot".into(),
+            content: "Screenshot saved.".into(),
+            is_error: false,
+            terminate: false,
+            images: vec![ImageAttachment {
+                display_name: "shot.jpg".into(),
+                data_url: "data:image/jpeg;base64,AAA".into(),
+            }],
+        }];
+
+        let chat = convert_to_llm(&messages);
+        let content = &chat[0]["content"];
+        assert!(content.is_array(), "tool images must use parts array");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "Screenshot saved.");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], "data:image/jpeg;base64,AAA");
+
+        let (_, codex) = convert_to_codex_llm(&messages);
+        assert_eq!(codex[0]["type"], "function_call_output");
+        let output = &codex[0]["output"];
+        assert!(output.is_array(), "codex output must be a mixed list");
+        assert_eq!(output[0]["type"], "input_text");
+        assert_eq!(output[1]["type"], "input_image");
+        assert_eq!(output[1]["image_url"], "data:image/jpeg;base64,AAA");
+    }
+
+    #[test]
+    fn tool_without_images_keeps_legacy_shapes() {
+        let messages = vec![AgentMessage::Tool {
+            tool_call_id: "call-1".into(),
+            name: "read_file".into(),
+            content: "contents".into(),
+            is_error: false,
+            terminate: false,
+            images: Vec::new(),
+        }];
+        let chat = convert_to_llm(&messages);
+        assert_eq!(chat[0]["content"], "contents");
+        let (_, codex) = convert_to_codex_llm(&messages);
+        assert_eq!(codex[0]["output"], "contents");
     }
 }
