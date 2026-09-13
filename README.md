@@ -1,154 +1,50 @@
-<h1 align="center">
-  <img src="assets/images/threadlane-logo.svg" width="48" align="top" style="vertical-align: top;" alt="Threadlane application icon">&nbsp;Threadlane
-</h1>
+# Threadlane
 
-<p align="center">
-  A fast, native AI coding workspace built in Rust with GPUI.
-</p>
+A native desktop AI coding agent built with GPUI — streaming chat, durable sessions, multi-provider model routing, terminal, git, and an n8n-style workflow engine that can watch, gate, and rewrite agent execution in real time.
 
-<p align="center">
-  <a href="https://github.com/wheregmis/threadlane/actions/workflows/release.yml"><img alt="macOS release workflow" src="https://github.com/wheregmis/threadlane/actions/workflows/release.yml/badge.svg"></a>
-  <a href="https://github.com/wheregmis/threadlane/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/wheregmis/threadlane?display_name=tag&sort=semver"></a>
-  <img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021-d65d0e?logo=rust&logoColor=white">
-  <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI-6f8cff">
-  <a href="#license"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3da639"></a>
-</p>
-
-Threadlane combines a GPU-accelerated desktop interface with a high-performance coding agent runtime. It brings multi-project workspaces, persistent multi-lane conversation trees, intent-first durable execution, sandboxed WASI extensions, MCP integrations, and external ACP agents together into a single focused, native application.
-
-> **Release status:** Automated release packages target Apple Silicon macOS (`.dmg`, `.app.tar.gz`) and Ubuntu 24.04 x86_64 (`.deb`). Can also be built from source on other platforms supported by GPUI.
-
-<p align="center">
-  <a href="assets/images/threadlane-workspace.png">
-    <img src="assets/images/threadlane-workspace.png" width="100%" alt="Threadlane desktop workspace showing project sessions, rendered tool output, and slash-command completion">
-  </a>
-</p>
-
-<p align="center"><em>Native GPUI workspace featuring project-aware sessions, persistent PTY terminals, streamed agent operations, and keyboard-first command discovery.</em></p>
+Threadlane runs entirely on your machine: your code never leaves the workspace except through model API calls you configure, and every action the agent takes is durably journaled to a canonical JSONL transcript you own.
 
 ---
 
-## Why Threadlane?
+## Highlights
 
-- **Native & Ultra-Responsive** — Built from the ground up in Rust using GPUI for sub-millisecond input handling, smooth 120 FPS rendering, and instant streaming.
-- **Harness V2 Durable Runtime** — Intent-first state machine with multi-lane reducer, deterministic crash/interruption recovery, monotonic sequence accounting, and append-only JSONL storage.
-- **Provider-Neutral Routing** — Unified streaming support for Google Antigravity (Cloud Code Assist), OpenAI / Codex, OpenCode, and external Agent Client Protocol (ACP) agents.
-- **Precision Workspace Tools** — Workspace-contained file ops, AST/ripgrep pattern search, sandboxed execution, and drift-resistant `line:hash` anchor edits via `threadlane-hashline`.
-- **Extensible Sandbox** — Sandboxed WebAssembly (WASI) extensions brokered via `threadlane_host`, long-lived MCP servers, and dynamic SKILL.md discovery.
-- **Session-Scoped Plans & Trajectory** — Model-managed persistent todo plans alongside an interactive canonical Trajectory inspector for fine-grained execution forensics.
-- **Integrated Persistent PTY** — Full interactive terminal emulation (`portable-pty` + `vt100`) grouped per project workspace.
-- **Signed Auto-Updates** — Background update checks with cryptographic signature validation and in-app relaunch on macOS.
-
----
-
-## Architecture: Harness V2
-
-Threadlane's architecture centers around the **Harness V2** runtime: an intent-first, multi-lane state machine that decouples the user interface from agent orchestration, provider communication, and tool execution while guaranteeing durable crash recovery and replay safety.
-
-```mermaid
-flowchart TD
-    subgraph UI["Native GPUI Desktop Shell"]
-        ChatView["Chat Transcript & Plan Tracker"]
-        TrajectoryView["Trajectory Forensics Navigator"]
-        PtyTerm["Persistent PTY Terminal"]
-        GitPanel["Git Diffs & Branch Control"]
-        SettingsView["Extension & Provider Settings"]
-    end
-
-    subgraph Harness["Coding Agent & Harness V2 Core"]
-        CSH["CodingSessionHarness"]
-        Supervisor["HarnessSupervisor (/task)"]
-        AgentHarness["AgentHarness State Machine"]
-
-        subgraph Reducer["Multi-Lane Reducer"]
-            MainLane["Main Conversation Lane"]
-            SubLanes["Child Subagent Lanes (Scout / Worker)"]
-            SeqAlloc["Monotonic Sequence Allocator"]
-            Recovery["Crash Recovery & Safe Tool Replay"]
-        end
-
-        IntentLog["Intent-First Durability\n(OperationStarted • StepAttempt • ToolStarted • QueueEnqueued)"]
-    end
-
-    subgraph Store["Durable Storage Layer"]
-        JSONL["Canonical Session JSONL\n(Append-Only Entries & Records)"]
-        MemStore["MemoryStore / SQLite"]
-        Snapshots["In-Memory Live Stream Projections"]
-    end
-
-    subgraph Ports["Execution Ports & Capability Broker"]
-        ProviderRouter["Provider Router (threadlane-provider)"]
-        ToolsEngine["Workspace Tools (threadlane-tools & hashline)"]
-        McpEngine["Long-Lived MCP Client (threadlane-mcp)"]
-        WasiBroker["WASI Host Broker (threadlane-wasi)"]
-        SkillScanner["Skill & Prompt Registry (threadlane-skills)"]
-    end
-
-    subgraph Backends["External Services & Runtimes"]
-        Antigravity["Google Antigravity (v1internal OAuth)"]
-        OpenAI["OpenAI / Codex (PKCE Device Flow)"]
-        OpenCode["OpenCode Go Client"]
-        AcpAgents["External ACP Agents (Gemini CLI / Claude Code)"]
-        WasiModules["Wasm Extensions (web_ext, debug_ext DAP, lsp_ext)"]
-        McpServers["MCP JSON-RPC Servers"]
-    end
-
-    %% UI Connections
-    ChatView <--> CSH
-    TrajectoryView <--> AgentHarness
-    Supervisor <--> AgentHarness
-    CSH --> AgentHarness
-
-    %% Harness Internal Connections
-    AgentHarness --> Reducer
-    AgentHarness --> IntentLog
-    Reducer --> SeqAlloc
-    Reducer --> Recovery
-
-    %% Storage Connections
-    AgentHarness <--> Store
-    IntentLog --> JSONL
-    Reducer --> JSONL
-    AgentHarness -.-> Snapshots
-    Snapshots -.-> ChatView
-
-    %% Ports Connections
-    AgentHarness --> Ports
-    ProviderRouter --> Antigravity & OpenAI & OpenCode & AcpAgents
-    ToolsEngine --> WorkspaceFS[(Local Workspace Filesystem)]
-    McpEngine --> McpServers
-    WasiBroker --> WasiModules
-    SkillScanner --> SkillFiles[(~/.agents/skills & .threadlane/skills)]
-
-    %% Event dispatch back to UI
-    AgentHarness == Canonical Events ==> ChatView & TrajectoryView
-```
-
-### Core Architecture Invariants
-
-1. **Intent-First Durability:** Durable records (`OperationStarted`, `StepAttempt`, `ToolStarted`, `QueueEnqueued`) are written to canonical JSONL *before* dispatching provider or physical tool actions.
-2. **Multi-Lane Execution:** Foreground chat runs in `main`, while delegated subagents (`scout`, `worker`) execute in dedicated child lanes keyed by deterministic parent session + tool call ID.
-3. **Safe Replay & Crash Recovery:** Reopening a session reduces persisted records without side effects. Interrupted tools with matching declarations replay safely; unfinished unverified operations synthesize interrupted results without corrupting state.
-4. **Append-Only Ledger:** Sequence numbers and usage accounting (tokens, provider queries, physical tool operations) are monotonic and reduced from immutable historical records.
-
----
-
-## Highlights & Capabilities
-
-| Capability | What It Provides |
+| Capability | What it gives you |
 | --- | --- |
-| **Native GPUI Desktop UI** | Streaming markdown, rich syntax-highlighted diffs, tool activity widgets, reasoning/thinking dropdowns, image attachments, keyboard shortcuts, and split-screen layouts. |
-| **Multi-Project Workspace** | Attach and switch between multiple repositories; project-scoped sessions, drafts, skill configurations, and persistent PTY terminal groups. |
-| **Trajectory Inspector** | Forensic execution view showing raw canonical entries, step attempts, retries, multi-lane subagent streams, and tool correlation metadata. |
-| **Session-Scoped Plan Tracker** | Model-controlled todo lists persisted in `session_plan` records, rendered above the composer without leaking across global tasks. |
-| **Multi-Provider Routing** | First-class routing for Google Antigravity (`antigravity/`), OpenAI / Codex (PKCE device login), OpenCode (`opencode-go/`), and ACP agents (`acp/`). |
-| **Workflow Engine** | n8n-style parallel DAG workflows that intercept the main agent: pause/resume it at provider, tool, and message boundaries, rewrite its reasoning or output, and fire on chat events or text detected mid-stream — all with an approval gate and a tamper-evident audit ledger. |
-| **External ACP Agents** | Run third-party Agent Client Protocol agents (e.g. Gemini CLI, Claude Code) over stdio with full UI event streaming. |
-| **Precision File Editing** | Drift-resistant line replacement using `threadlane-hashline` line:hash anchors, preventing collision during multi-turn refactors. |
-| **Sandboxed WASI Extensions** | WebAssembly extensions for web search (`web_ext`), interactive DAP debugging (`debug_ext`), LSP assistance (`lsp_ext`), and custom tools. |
-| **Model Context Protocol (MCP)** | High-performance, long-lived JSON-RPC MCP server connections with concurrent tool dispatch and automatic session recovery. |
-| **Integrated Git & Diff Viewer** | Staged/unstaged file navigation, interactive diff viewer, one-click commit message generation, and GitHub PR compare links. |
-| **Signed Auto-Updates** | In-app background checks, Ed25519 signature verification, download progress, and restart-to-update on macOS. |
+| **Native GPUI desktop app** | GPU-rendered streaming markdown, syntax-highlighted diffs, tool-activity widgets, reasoning dropdowns, image attachments, split panes, and keyboard-first navigation. |
+| **Durable agent harness** | Every turn persists as intent-first records (`OperationStarted` → `StepAttempt` → tool lifecycle → results) in a canonical session JSONL, so crashes, restarts, and branch edits recover safely. |
+| **Workflow engine** | Parallel, n8n-style DAG workflows that trigger from buttons, chat events, or text detected mid-stream — and can pause, inspect, rewrite, or resume the main agent at provider, tool, and message boundaries. |
+| **Multi-provider routing** | Google Antigravity (`antigravity/`), OpenAI / Codex subscription (`/model` + PKCE device login), OpenCode (`opencode-go/`), and external ACP agents (`acp/`) behind one picker. |
+| **External ACP agents** | Run third-party Agent Client Protocol agents (Claude Code, Gemini CLI, …) as subprocesses with full streaming, permission, and config-option support. |
+| **Model-managed plans** | Session-scoped todo plans persisted as `session_plan` records and rendered above the composer. |
+| **Subagents & background tasks** | Parallel sibling lanes with peer messaging (`hub send`/`read`/`revive`/`wait`), plus `/task` background supervisor jobs. |
+| **Integrated git & GitHub** | Status/diff/commit, worktree sessions, PR review tracking, and issue-to-worktree automation with isolated checkouts. |
+| **Sandboxed WASI extensions** | Web search, DAP debugging, LSP, and custom tools compiled to `wasm32-wasip1` behind a capability broker. |
+| **MCP support** | Long-lived Model Context Protocol connections with per-session locks and automatic reconnection. |
+| **Precision editing** | Drift-proof `line:hash` anchor edits (`threadlane-hashline`) so concurrent multi-turn refactors never apply to the wrong line. |
+| **Security layer** | Permission gates, workflow approval flow, dangerous-command classification, and a tamper-evident hash-chained audit ledger. |
+
+---
+
+## The Workflow Engine
+
+`crates/threadlane-workflows` is a parallel DAG engine for automating and policing agent sessions, exposed through the **Workflows** tab.
+
+### What workflows can do
+
+- **Run in parallel.** Multiple user workflows execute concurrently on tokio tasks over a shared DAG executor with a global state bus (`DashMap`) for cross-run data exchange.
+- **Trigger automatically.** Fire from a button in the Workflows tab, on chat/session events, or on text patterns detected **mid-stream** while the model is still generating.
+- **Intercept the main agent.** The runtime stays workflow-agnostic: `TurnBoundaryGate` hooks in `threadlane-runtime` let a workflow pause execution (`AgentPausedByWorkflow`), inspect or rewrite pending reasoning/output, and resume the run. Gates run before each provider request, on each streamed chunk, and at assistant-message/tool boundaries.
+- **Spawn their own AI steps.** Workflow nodes include agent steps with specific tasks, `if` conditions, and command execution — full n8n-style node graphs. The main agent itself can create and run workflows through the `create_workflow`, `run_workflow`, and `agent_spawn` tools.
+- **Edit messages via the Side AI.** Click the pen icon on any chat message to have a side AI rewrite it (or edit it yourself). Edits durably fork the conversation: the canonical branch is truncated at the edit point and the rewrite becomes the new continuation.
+
+### Security model
+
+Everything runs unsandboxed on the host, so workflow actions are gated:
+
+- **Approval gate** — node executions touching the host require an explicit decision through the session permission flow; unattended callers default to denial.
+- **Super mode** — an explicit opt-in bypass in the Workflows tab. Every bypassed decision is still recorded with `super_mode: true`.
+- **Audit ledger** — all agent and workflow actions append to `<project>/.threadlane/audit/ledger.jsonl`, a SHA-256 `seq`/`prev`/`hash` chain. `AuditLedger::verify` reports the first tampered record.
+- **Dangerous-command classification** — high-risk shell commands are flagged before execution and always require approval.
 
 ---
 
@@ -156,141 +52,60 @@ flowchart TD
 
 ### Prerequisites
 
-- Rust 1.95.0 or later (the repository pins 1.95.0 automatically through
-  `rust-toolchain.toml`; install it with `rustup toolchain install 1.95.0`).
+- **Rust 1.95+** (pinned via `rust-toolchain.toml`; `rustup toolchain install 1.95.0`).
 - WebAssembly target: `rustup target add wasm32-wasip1`.
-- Native C toolchain (standard Xcode Command Line Tools on macOS; `build-essential` on Ubuntu).
+- Native C toolchain: Xcode Command Line Tools (macOS), `build-essential` (Ubuntu), or Visual Studio Build Tools (Windows).
 
-### Build & Run
+### Build & run
 
 ```bash
-# Clone the repository
-git clone https://github.com/wheregmis/threadlane.git
-cd threadlane
-
-# Build bundled WASI extensions (web_ext, debug_ext, lsp_ext, etc.)
-./scripts/build_extensions.sh
+# Fast desktop-app check
+cargo check -p threadlane-gpui
 
 # Run the native GPUI desktop application
-# macOS: the app must run from a bundle, so use the dev-run script
-./scripts/run-gpui-macos.sh
-
-# Linux / other platforms
 cargo run -p threadlane-gpui
+
+# Build and deploy bundled WASI extensions into .threadlane/
+./scripts/build_extensions.sh
 ```
 
-> **macOS:** `cargo run -p threadlane-gpui` aborts with `bundleProxyForCurrentProcess is nil`.
-> Startup reaches `UNUserNotificationCenter`, which macOS refuses to hand to a process that is
-> not inside an app bundle. `./scripts/run-gpui-macos.sh` builds the same binary, wraps it in
-> `target/debug/Threadlane-dev.app`, and runs it in the foreground, so `RUST_LOG`, stdout, and
-> Ctrl-C behave as usual. Pass `--release` for a release build.
+### Tests
 
-### Provider Authentication
+```bash
+# Focused crate tests (cargo-nextest; install with `cargo install cargo-nextest`)
+cargo nextest run -p threadlane-workflows
 
-Threadlane supports multiple provider backends:
+# Full workspace unit + integration suites
+cargo nextest run --workspace
 
-- **Google Antigravity:** Supports Antigravity OAuth credentials with automatic Cloud Code Assist endpoint discovery.
-- **OpenAI / Codex:** Use the built-in PKCE device authorization flow (`~/.threadlane/auth.json`) or configure your API key in Settings.
-- **External ACP Agents:** Configure binaries in `~/.threadlane/acp.json` or `<project>/.threadlane/acp.json`,
-  or from Settings → ACP Agents. The agent signs itself in, so no Threadlane provider credential is needed.
-  Select it afterwards from the model picker or `/model` as `acp/<id>`.
+# Doctests (nextest does not run them)
+cargo test --workspace --doc
+```
 
-  ```jsonc
-  // ~/.threadlane/acp.json
-  {
-    "agents": [
-      {
-        "id": "claude_code",
-        "name": "Claude Code",
-        // An app launched from Finder inherits no shell PATH, so a
-        // version-manager binary such as npx needs an absolute path here.
-        "command": "/usr/local/bin/npx",
-        "args": ["-y", "@agentclientprotocol/claude-agent-acp"],
-        "enabled": true
-      },
-      {
-        "id": "gemini",
-        "name": "Gemini CLI",
-        "command": "gemini",
-        "args": ["--experimental-acp"],
-        "enabled": true
-      }
-    ]
-  }
-  ```
-
-  Claude Code uses the credentials of the `claude` CLI; run `claude /login` once if it reports that
-  sign-in is required. Project entries shadow global entries sharing an `id`, and `scope` is always
-  taken from the file an entry was read from rather than from the entry itself.
-
-### Structured Logging
-
-Control console verbosity at launch using `RUST_LOG`:
+### Logging & diagnostics
 
 ```bash
 # Default info logging
-./scripts/run-gpui-macos.sh
+RUST_LOG=info cargo run -p threadlane-gpui
 
-# Debug logging for harness events, revision bumps, and UI state
-RUST_LOG=threadlane_gpui=debug ./scripts/run-gpui-macos.sh
+# Harness events, revision bumps, UI state
+RUST_LOG=threadlane=debug cargo run -p threadlane-gpui
 
 # Deep trace of agent execution loops & harness records
-RUST_LOG=threadlane_gpui=debug,threadlane_agent=trace ./scripts/run-gpui-macos.sh
+RUST_LOG=threadlane=trace cargo run -p threadlane-gpui
 
-# GPUI frame-time overlay (current, slowest 1%/10%, max, and frame count)
-THREADLANE_GPUI_PROFILE=1 cargo run -p threadlane-gpui --features gpui-profiler
+# GPUI frame-time overlay (current, slowest 1%/10%, max, frame count)
+THREADLANE_GPUI_PROFILE=1 cargo run -p threadlane-gpui
+
+# Open the computer-use mirror on the main display at launch
+THREADLANE_MIRROR_DEBUG=1 cargo run -p threadlane-gpui
 ```
 
-On Linux, substitute `cargo run -p threadlane-gpui` for the script in each of the above.
-
----
-
-## Workflows
-
-Threadlane ships a built-in workflow engine (`crates/threadlane-workflows`) for
-automating and policing agent sessions, exposed through the **Workflows** tab
-in the desktop app.
-
-### What workflows can do
-
-- **Run in parallel** — multiple user workflows execute concurrently on tokio
-  tasks over a shared DAG executor with a global state bus, alongside the main
-  agent loop.
-- **Trigger automatically** — fire from a button in the Workflows tab, on chat
-  events, or on text patterns detected **mid-stream** while the model is still
-  generating.
-- **Intercept the main agent** — at provider-request, tool-call, and
-  assistant-message boundaries a workflow can pause execution (`Paused_By_Workflow`),
-  inspect or rewrite the pending reasoning/output, and resume the run. The main
-  agent itself can create and run workflows through the `create_workflow`,
-  `run_workflow`, and `agent_spawn` tools.
-- **Edit messages with the Side AI** — click the pen icon on any chat message to
-  have a side AI rewrite it (or edit it yourself). Edits durably fork the
-  conversation: the canonical branch is truncated at the edit point and the
-  rewritten text becomes the new continuation.
-
-### Security model
-
-Because everything runs unsandboxed on the host machine, workflow actions are
-gated:
-
-- **Approval gate** — workflow node executions that touch the host require an
-  explicit decision through the session permission flow; unattended callers
-  default to denial.
-- **Super mode** — the Workflows tab offers an explicit approval bypass.
-  Every bypassed decision is still recorded with `super_mode: true`.
-- **Audit ledger** — all agent and workflow actions append to a hash-chained
-  JSONL ledger at `<project>/.threadlane/audit/ledger.jsonl` (SHA-256
-  `seq`/`prev`/`hash` chain). `AuditLedger::verify` reports the first tampered
-  record.
-- **Dangerous-command classification** — high-risk shell commands are flagged
-  before execution and always require approval.
+> Updating is intentionally restricted to a packaged `.app` bundle; `cargo run` can check and download but not install.
 
 ---
 
 ## Slash Commands
-
-Type `/` in the composer to activate command completion:
 
 | Command | Description |
 | --- | --- |
@@ -305,93 +120,59 @@ Type `/` in the composer to activate command completion:
 | `/task` | Launch an autonomous background supervisor task. |
 | `/quit` | Exit the application. |
 
-*Workflow-related controls live in the **Workflows** tab (run buttons, super-mode toggle, run history) and the pen icon on chat messages, not in slash commands.*
-
-*Discovered skills and WASI extension commands are automatically indexed into slash completion.*
+Workflow controls (run buttons, super-mode toggle, run history) live in the **Workflows** tab; message rewriting lives behind the pen icon on chat messages. Discovered skills and WASI extension commands are indexed into slash completion automatically.
 
 ---
 
 ## Repository Map
 
-The Threadlane workspace is modularized into focused crates:
-
-| Crate | Path | Responsibility |
-| --- | --- | --- |
-| `threadlane-gpui` | [`crates/threadlane-gpui`](crates/threadlane-gpui) | Native GPUI desktop application, view hierarchy, PTY terminal, and UI event loops. |
-| `threadlane-session` | [`crates/threadlane-session`](crates/threadlane-session) | Coding agent orchestration, `CodingSessionHarness`, supervisor, subagents, and ACP engine. |
-| `threadlane-runtime` | [`crates/threadlane-runtime`](crates/threadlane-runtime) | Core agent loop, `AgentHarness` V2 state machine, multi-lane reducer, session trees, and workflow boundary gates. |
-| `threadlane-workflows` | [`crates/threadlane-workflows`](crates/threadlane-workflows) | Parallel DAG workflow engine, trigger hub, approval gate, and hash-chained audit ledger. |
-| `threadlane-provider` | [`crates/threadlane-provider`](crates/threadlane-provider) | Multi-provider routing (Antigravity, OpenAI/Codex, OpenCode) and streaming parsers. |
-| `threadlane-tools` | [`crates/threadlane-tools`](crates/threadlane-tools) | Workspace-contained file tools, ripgrep search, and sandboxed process execution. |
-| `threadlane-hashline` | [`crates/threadlane-hashline`](crates/threadlane-hashline) | High-precision `line:hash` anchor calculation and drift-proof text editing. |
-| `threadlane-mcp` | [`crates/threadlane-mcp`](crates/threadlane-mcp) | Long-lived Model Context Protocol (MCP) JSON-RPC client and tool executor. |
-| `threadlane-skills` | [`crates/threadlane-skills`](crates/threadlane-skills) | SKILL.md discovery, YAML frontmatter parsing, and project skill filtering. |
-| `threadlane-wasi` | [`crates/threadlane-wasi`](crates/threadlane-wasi) | WebAssembly (WASI) runtime and `threadlane_host` capability broker. |
-| `threadlane-git` | [`crates/threadlane-git`](crates/threadlane-git) | Git status inspection, branch checkout, diff generation, and worktree helpers. |
-| `threadlane-auth` | [`crates/threadlane-auth`](crates/threadlane-auth) | Trait-based credential storage and OAuth PKCE device flows. |
-| `threadlane-updater` | [`crates/threadlane-updater`](crates/threadlane-updater) | Signed update discovery, verified bundle downloads, and packaged app relaunch. |
-
----
-
-## Extensions & Debugging
-
-Threadlane bundles sandboxed WASI extensions located in `extensions/`:
-
-- **`web_ext`**: Sandboxed HTTP client (`fetch`) and DuckDuckGo search (`web_search`) governed by permission prompts (`.threadlane/permissions.json`).
-- **`debug_ext`**: Debug Adapter Protocol (DAP) client enabling the agent to set breakpoints, step through code, inspect variables, and evaluate stack traces via `lldb-dap`, `debugpy`, `dlv dap`, or `js-debug-adapter`.
-- **`lsp_ext`**: Language Server Protocol bridge for real-time diagnostics and code intelligence.
-- **`goal_ext`**: Goal decomposition and autonomous objective tracking.
-
-To build and package all extensions:
-```bash
-./scripts/build_extensions.sh
-```
+| Crate | Responsibility |
+| --- | --- |
+| `threadlane-gpui` | Native GPUI desktop application, views, PTY terminal, UI event loops. |
+| `threadlane-session` | Coding-agent orchestration, `CodingSessionHarness`, supervisor, subagents, ACP engine, workflow host binding. |
+| `threadlane-runtime` | Agent loop, `AgentHarness` V2 state machine, multi-lane reducer, tool dispatch, workflow boundary gates. |
+| `threadlane-workflows` | Parallel DAG workflow engine, trigger hub, approval gate, hash-chained audit ledger. |
+| `threadlane-provider` | Multi-provider routing (Antigravity, OpenAI/Codex, OpenCode) and streaming translation. |
+| `threadlane-protocol` | Shared wire contract types (daemon schemas, browser bridge, live-frame feed). |
+| `threadlane-tools` | Workspace-contained file tools, search, process execution, workspace path guards. |
+| `threadlane-hashline` | `line:hash` anchor calculation and drift-proof text editing. |
+| `threadlane-mcp` | Long-lived MCP JSON-RPC client and tool executor. |
+| `threadlane-acp` | Standalone Agent Client Protocol (framing, connection, sandboxed probe client). |
+| `threadlane-project` | Canonical attached-project registry (`~/.threadlane/projects.json`). |
+| `threadlane-prompt` | System-prompt construction shared across surfaces. |
+| `threadlane-skills` | SKILL.md discovery, YAML frontmatter parsing, per-project enable/disable. |
+| `threadlane-computer` | Native computer-use tools (macOS window listing, screenshots, input) behind an approval trait. |
+| `threadlane-wasi` | WebAssembly runtime and `threadlane_host` capability broker. |
+| `threadlane-git` | Git status/branch/diff, worktrees, PR review feedback, GitHub issue automation. |
+| `threadlane-auth` | Trait-based credential storage and OAuth PKCE device flows. |
+| `threadlane-updater` | Signed update discovery, verified bundle downloads, packaged-app relaunch. |
 
 ---
 
-## Development & Verification
+## Architecture in Brief
 
-Follow the standard validation pipeline before submitting changes:
-
-```bash
-# Fast desktop application check
-cargo check -p threadlane-gpui
-
-# Check patch whitespace
-git diff --check
-
-# Focused crate tests
-cargo test -p threadlane-runtime
-cargo test -p threadlane-session
-cargo test -p threadlane-updater
-
-# Full workspace test suite
-cargo test --workspace
-```
-
-For coding agent rules and repository conventions, consult [`AGENTS.md`](AGENTS.md).
+- **One canonical transcript per session.** Harness V2 records and legacy chat records coexist in a single JSONL; incremental appends run a pure guard then a commit against live state (no full re-reduce per append).
+- **Provider-neutral core.** Provider clients translate requests and streams into the shared `StreamEvent`/`ToolCall`/`ProviderUsage` contract, so tool execution, hooks, compaction, persistence, and rendering are written once.
+- **Model availability is data-driven.** Models ship via `resources/models.json`, `THREADLANE_MODELS_JSON`, or per-project overrides, merged additively with live provider catalogs (5-minute TTL, stale-on-error, never wiped by an empty fetch).
+- **Loop guardrails are enforcement, not guidelines.** Identical pure-read calls are served from a per-turn repetition cache with steering notes; `LoopDetector` ends runs trapped in identical-call, ping-pong, or same-error cycles with a terminal assistant message and a trajectory badge.
+- **Everything is journaled.** Prompts, provider attempts, permissions, subagent lanes, and compaction checkpoints land in the canonical file before provider/tool work starts, and the UI reconciles from that file — never from in-memory state.
 
 ---
 
 ## Packaging & Releases
 
-Threadlane utilizes `cargo-packager` and GitHub Actions for continuous delivery:
-
 ```bash
-# Install packaging toolchain
-cargo install --locked cargo-packager --version 0.11.8
-cargo install --locked --git https://github.com/project-robius/robius-packaging-commands.git
+# Install packaging toolchain (macOS)
+cargo install tauri-cli  # or follow packaging/README
 
 # Package release binary
-./scripts/build_extensions.sh
-cargo build --release --bin threadlane-gpui
-cargo packager --release --manifest-path crates/threadlane-gpui/Cargo.toml
+cargo build --release -p threadlane-gpui
 ```
 
-Updates are cryptographically signed using Ed25519 keys via `cargo-packager-updater` and published automatically via [Release Please](https://github.com/googleapis/release-please).
+Releases are automated with Release Please: use Conventional Commit subjects (`feat`, `fix`, `perf`, `refactor`, `build`, `ci`, `chore`, `revert`) so versions and changelogs generate correctly. Release builds use `--locked`, so any `Cargo.toml` version change must include its `Cargo.lock` entry.
 
 ---
 
 ## License
 
-Threadlane is open-source software licensed under the [MIT License](LICENSE).
+See [LICENSE](LICENSE).

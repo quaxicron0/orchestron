@@ -1012,6 +1012,7 @@ impl<'a> TurnDriver<'a> {
                     content: message,
                     is_error: true,
                     terminate: false,
+                    images: Vec::new(),
                 });
             }
 

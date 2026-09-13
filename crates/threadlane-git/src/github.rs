@@ -717,8 +717,11 @@ pub(crate) fn review_verdict_flag(verdict: PullRequestReviewVerdict) -> &'static
 pub(crate) fn validate_review_path(path: &str) -> Result<&str, String> {
     let path = path.trim();
     let candidate = Path::new(path);
+    // `has_root()` rather than `is_absolute()`: on Windows `is_absolute()`
+    // also demands a drive prefix, so a repo-relative check built on it
+    // would accept `/absolute.rs`-style rooted paths.
     (!path.is_empty()
-        && !candidate.is_absolute()
+        && !candidate.has_root()
         && !candidate
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir)))

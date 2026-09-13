@@ -72,6 +72,27 @@ pub(crate) fn execute_tool_in_workspace(
     try_execute_tool_in_workspace(name, args_json, workspace_root).unwrap_or_else(|error| error)
 }
 
+/// Platform-stable exit-status text. The std `ExitStatus` Display renders
+/// "exit code: N" on Windows but "exit status: N" on Unix; tool results and
+/// loop detection compare these strings across platforms, so render the
+/// Unix spelling everywhere.
+pub fn exit_status_text(status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => exit_status_text_format(code),
+        None => match status {
+            #[cfg(unix)]
+            s if s.core_dumped() => "exit status: terminated by signal (core dumped)".to_string(),
+            _ => "exit status: terminated by signal".to_string(),
+        },
+    }
+}
+
+/// The exact text `exit_status_text` renders for a given numeric exit code,
+/// so tests can assert without running a real process.
+pub fn exit_status_text_format(code: i32) -> String {
+    format!("exit status: {code}")
+}
+
 pub fn try_execute_tool(name: &str, args_json: &str) -> Result<String, String> {
     try_execute_tool_in_workspace(name, args_json, Path::new("."))
 }
@@ -197,12 +218,18 @@ pub fn try_execute_tool_in_workspace_with(
                         "read path '{}' is outside workspace",
                         validated_path.display()
                     )
-                })?
-                .to_string_lossy();
+                })?;
+            // Forward slashes so the persisted snapshot path is identical
+            // across platforms.
+            let snapshot_path = snapshot_path
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             let snapshot = format!(
                 "{READ_FILE_SNAPSHOT_PREFIX}{:x}]\n{READ_FILE_SNAPSHOT_PATH_PREFIX}{}]\n",
                 Sha256::digest(content.as_bytes()),
-                serde_json::to_string(snapshot_path.as_ref()).map_err(|error| error.to_string())?,
+                serde_json::to_string(snapshot_path.as_str()).map_err(|error| error.to_string())?,
             );
             let output = match auto_resolved_notice {
                 Some(notice) => format!("{notice}{snapshot}{body}"),
@@ -433,7 +460,9 @@ pub fn try_execute_tool_in_workspace_with(
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     let rendered = truncate_tool_output(&format!(
                         "Exit Status: {}\n--- STDOUT ---\n{}\n--- STDERR ---\n{}",
-                        output.status, stdout, stderr
+                        exit_status_text(&output.status),
+                        stdout,
+                        stderr
                     ));
                     if output.status.success() {
                         Ok(rendered)

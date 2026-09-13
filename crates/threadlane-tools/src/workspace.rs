@@ -126,7 +126,10 @@ pub(crate) fn validate_cwd_in_workspace(
     let target_dir = match cwd_input {
         Some(dir) => {
             let p = Path::new(dir);
-            if p.is_absolute() {
+            // `has_root()` also catches drive-less rooted paths like `/tmp`
+            // on Windows, which `join` would otherwise splice onto the
+            // current drive and silently turn into an in-root candidate.
+            if p.is_absolute() || p.has_root() {
                 p.to_path_buf()
             } else {
                 canonical_root.join(p)
@@ -135,9 +138,25 @@ pub(crate) fn validate_cwd_in_workspace(
         None => unreachable!("handled above"),
     };
 
-    let canonical_target = target_dir
-        .canonicalize()
-        .map_err(|e| format!("Invalid working directory '{}': {e}", target_dir.display()))?;
+    let canonical_target = match target_dir.canonicalize() {
+        Ok(c) => c,
+        Err(e) => {
+            // A rooted path that cannot even be resolved is definitionally
+            // outside the workspace, so deny rather than report a vague
+            // resolution error.
+            if target_dir.has_root() {
+                return Err(format!(
+                    "Access denied: Working directory '{}' is outside workspace root '{}'",
+                    target_dir.display(),
+                    canonical_root.display()
+                ));
+            }
+            return Err(format!(
+                "Invalid working directory '{}': {e}",
+                target_dir.display()
+            ));
+        }
+    };
 
     if !canonical_target.starts_with(&canonical_root) {
         return Err(format!(
@@ -171,9 +190,8 @@ pub(crate) fn find_fuzzy_workspace_path(
                 if cached_abs.starts_with(&canonical_root) && cached_abs.is_file() {
                     let cached_rel = cached_abs
                         .strip_prefix(&canonical_root)
-                        .expect("checked workspace boundary")
-                        .to_string_lossy()
-                        .to_string();
+                        .expect("checked workspace boundary");
+                    let cached_rel = workspace_relative_text(cached_rel);
                     return Ok(Some((cached_abs, cached_rel)));
                 }
             }
@@ -237,11 +255,7 @@ pub(crate) fn find_fuzzy_workspace_path(
 
     if candidates.len() == 1 {
         let matched = candidates.remove(0);
-        let rel = matched
-            .strip_prefix(&canonical_root)
-            .unwrap_or(&matched)
-            .to_string_lossy()
-            .to_string();
+        let rel = workspace_relative_text(matched.strip_prefix(&canonical_root).unwrap_or(&matched));
         if let Ok(mut guard) = FUZZY_PATH_CACHE.write() {
             guard.insert(cache_key, (matched.clone(), rel.clone()));
         }
@@ -249,12 +263,7 @@ pub(crate) fn find_fuzzy_workspace_path(
     } else if candidates.len() > 1 {
         let mut suggestions: Vec<String> = candidates
             .iter()
-            .map(|c| {
-                c.strip_prefix(&canonical_root)
-                    .unwrap_or(c)
-                    .to_string_lossy()
-                    .to_string()
-            })
+            .map(|c| workspace_relative_text(c.strip_prefix(&canonical_root).unwrap_or(c)))
             .collect();
         suggestions.sort();
         Err(format!(
@@ -264,4 +273,13 @@ pub(crate) fn find_fuzzy_workspace_path(
     } else {
         Ok(None)
     }
+}
+
+/// Relative-path text normalized to forward slashes so notices, error
+/// suggestions, and cache keys are byte-identical across platforms.
+fn workspace_relative_text(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }

@@ -35,6 +35,7 @@ mod tests {
                 system_prompt: Default::default(),
                 agent_config: None,
                 coding_config: None,
+                workflow_host: None,
                 browser: BrowserBridge::unavailable(),
             });
         let names: Vec<String> = agent

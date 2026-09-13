@@ -101,7 +101,14 @@ pub(crate) fn walk_repo_skeleton(
                 }
 
                 if !symbols.is_empty() {
-                    out.push(format!("{}", rel.display()));
+                    // Forward slashes so repo-map paths are identical across
+                    // platforms (the map feeds back into model tool calls).
+                    let rel_text = rel
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push(rel_text);
                     out.extend(symbols);
                 }
             }

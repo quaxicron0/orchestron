@@ -3394,7 +3394,7 @@ impl AppState {
     /// Settings are held by the agent inside the runtime, so reaching them
     /// means having one — the same runtime a turn would use, so asking about
     /// settings and then sending a prompt talk to one agent, not two.
-    fn active_session_runtime(&mut self) -> Option<(Arc<SessionRuntime>, String)> {
+    pub(crate) fn active_session_runtime(&mut self) -> Option<(Arc<SessionRuntime>, String)> {
         let work_dir = self.active_work_dir.clone()?;
         let session_id = self.active_session_id.clone()?;
         let session_file = self.session_file(&work_dir, &session_id);

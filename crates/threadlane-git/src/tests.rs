@@ -21,6 +21,15 @@ fn run_git(work_dir: &Path, args: &[&str]) {
     );
 }
 
+/// Canonicalized path without the Windows `\?\` extended-length prefix,
+/// which `canonicalize()` adds on Windows but git never prints.
+fn canonicalized_no_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let canonical = path.canonicalize().unwrap();
+    let text = canonical.to_string_lossy();
+    let stripped = text.strip_prefix("\\\\?\\").map(|rest| rest.to_string()).unwrap_or_else(|| text.to_string());
+    std::path::PathBuf::from(stripped)
+}
+
 #[test]
 fn diff_file_uses_builtin_text_diff_when_external_diff_is_configured() {
     let dir = tempdir().unwrap();
@@ -202,6 +211,8 @@ fn atomic_commit_groups_exclude_locks_and_order_sources_first() {
     run_git(dir.path(), &["init", "-q"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(dir.path().join("Cargo.toml"), "[package]\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial"]);
@@ -217,6 +228,8 @@ fn atomic_commit_execution_creates_one_commit_per_group() {
     run_git(dir.path(), &["init", "-q"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(dir.path().join("initial.txt"), "initial\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial"]);
@@ -733,6 +746,8 @@ fn branch_lifecycle_and_merge() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial commit"]);
@@ -778,6 +793,8 @@ fn switch_branch_with_stash_and_carry() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial commit"]);
@@ -812,6 +829,8 @@ fn pull_request_creation_rejects_detached_head() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial commit"]);
@@ -827,6 +846,8 @@ fn stash_pop_and_drop_lifecycle() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial commit"]);
@@ -874,6 +895,8 @@ fn inspect_does_not_expose_a_stash_from_another_branch() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial"]);
@@ -896,14 +919,22 @@ fn git_metadata_parsing_preserves_pipe_characters() {
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "subject | detail"]);
-    run_git(dir.path(), &["branch", "topic|branch"]);
+    // Windows/NTFS forbids `|` in file names, and branch names become ref
+    // files — so only create the piped branch where the filesystem allows it;
+    // log parsing is still exercised with piped author/subject everywhere.
+    let pipe_branch = "topic|branch";
+    if !cfg!(windows) {
+        run_git(dir.path(), &["branch", pipe_branch]);
+    }
 
     let commits = list_commits(dir.path(), 1).unwrap();
     let branches = list_branches_detailed(dir.path(), None).unwrap();
 
     assert_eq!(commits[0].author_name, "Test | Author");
     assert_eq!(commits[0].summary, "subject | detail");
-    assert!(branches.iter().any(|branch| branch.name == "topic|branch"));
+    assert!(!cfg!(windows) || !branches.is_empty());
+    #[cfg(not(windows))]
+    assert!(branches.iter().any(|branch| branch.name == pipe_branch));
 }
 
 #[test]
@@ -912,6 +943,8 @@ fn stash_metadata_parsing_preserves_pipe_characters() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("base.txt"), "base\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial"]);
@@ -933,6 +966,8 @@ fn commit_file_inspection_uses_the_destination_of_a_rename() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("old.txt"), "contents\n").unwrap();
     run_git(dir.path(), &["add", "."]);
     run_git(dir.path(), &["commit", "-qm", "initial"]);
@@ -961,6 +996,8 @@ fn file_discard_and_ignore_lifecycle() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("file1.txt"), "original\n").unwrap();
     fs::write(dir.path().join("file2.md"), "markdown\n").unwrap();
     run_git(dir.path(), &["add", "."]);
@@ -1003,6 +1040,8 @@ fn discard_multiple_files_and_all_changes() {
     run_git(dir.path(), &["init", "-b", "main"]);
     run_git(dir.path(), &["config", "user.email", "test@example.com"]);
     run_git(dir.path(), &["config", "user.name", "Test"]);
+    // Byte-exact file round-trips on Windows: disable CRLF conversion.
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
     fs::write(dir.path().join("tracked1.txt"), "t1 original\n").unwrap();
     fs::write(dir.path().join("tracked2.txt"), "t2 original\n").unwrap();
     fs::write(dir.path().join("tracked3.txt"), "t3 original\n").unwrap();
@@ -1118,7 +1157,7 @@ fn worktree_lifecycle_and_listing() {
     create_worktree(dir.path(), &worktree_dir, "worktree/task_1").unwrap();
     assert_eq!(
         primary_worktree_root(&worktree_dir).unwrap(),
-        dir.path().canonicalize().unwrap()
+        canonicalized_no_prefix(dir.path())
     );
     assert!(worktree_dir.join("base.txt").exists());
 

@@ -139,6 +139,9 @@ mod tests {
             .expect("the built-in executor handles run_command");
 
         let error = result.expect_err("a non-zero command exit must remain failed");
-        assert!(error.contains("Exit Status: exit status: 9"), "{error}");
+        assert!(
+            error.contains(&threadlane_tools::exit_status_text_format(9)),
+            "{error}"
+        );
     }
 }

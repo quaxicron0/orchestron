@@ -319,9 +319,13 @@ impl CodingSessionHarness {
                     "read path '{}' is outside workspace",
                     canonical_path.display()
                 )
-            })?
-            .to_string_lossy()
-            .into_owned();
+            })?;
+        // Forward slashes so persisted snapshot paths are platform-stable.
+        let relative_path = relative_path
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         let context_id = format!("ctx-{source_entry_id}");
         if self.context_snapshots("main").iter().any(|snapshot| {
             snapshot.context_id == context_id

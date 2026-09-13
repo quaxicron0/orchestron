@@ -390,6 +390,7 @@ pub(crate) fn coding_agent_options(
     agent_config.orchestrator_mode = subagent_settings.orchestrator_mode;
     agent_config.needle_enabled = crate::services::settings::load_needle_enabled();
 
+    let workflow_host = threadlane_session::workflows::host_for_project(&work_dir);
     threadlane_session::CodingAgentOptions {
         api_key,
         account_id,
@@ -399,7 +400,7 @@ pub(crate) fn coding_agent_options(
         system_prompt: Default::default(),
         agent_config: Some(agent_config),
         coding_config: None,
-        workflow_host: Some(threadlane_session::workflows::host_for_project(&work_dir)),
+        workflow_host: Some(workflow_host),
         browser,
     }
 }

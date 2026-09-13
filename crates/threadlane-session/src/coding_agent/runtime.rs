@@ -2022,6 +2022,7 @@ mod compaction_sync_tests {
                 system_prompt: SystemPromptConfig::default(),
                 agent_config: None,
                 coding_config: None,
+                workflow_host: None,
                 browser: BrowserBridge::unavailable(),
             },
             provider,
@@ -2111,7 +2112,7 @@ mod compaction_sync_tests {
             system_prompt: SystemPromptConfig::default(),
             agent_config: None,
             coding_config: None,
-        workflow_host: None,
+            workflow_host: None,
             browser: BrowserBridge::unavailable(),
         });
         let harness = agent.harness.as_mut().unwrap();
@@ -2217,7 +2218,7 @@ mod compaction_sync_tests {
             system_prompt: SystemPromptConfig::default(),
             agent_config: None,
             coding_config: None,
-        workflow_host: None,
+            workflow_host: None,
             browser: BrowserBridge::unavailable(),
         });
         agent
@@ -2350,7 +2351,7 @@ mod compaction_sync_tests {
                 system_prompt: SystemPromptConfig::default(),
                 agent_config: None,
                 coding_config: None,
-            workflow_host: None,
+                workflow_host: None,
                 browser: BrowserBridge::unavailable(),
             },
             provider.clone(),
@@ -2521,7 +2522,7 @@ mod compaction_sync_tests {
                         .build(),
                 ),
                 coding_config: None,
-            workflow_host: None,
+                workflow_host: None,
                 browser: BrowserBridge::unavailable(),
             },
             provider.clone(),

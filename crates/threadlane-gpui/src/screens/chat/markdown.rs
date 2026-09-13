@@ -48,7 +48,14 @@ pub fn classify_chat_link(link: &str) -> ChatLinkTarget {
     if normalized.as_os_str().is_empty() {
         ChatLinkTarget::Rejected
     } else {
-        ChatLinkTarget::ProjectFile(normalized.to_string_lossy().into_owned())
+        // Forward slashes so link targets match the text the model emitted,
+        // regardless of the host path separator.
+        let text = normalized
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        ChatLinkTarget::ProjectFile(text)
     }
 }
 

@@ -8525,7 +8525,7 @@ dependencies = [
 
 [[package]]
 name = "threadlane-workflows"
-version = "0.1.10"
+version = "0.1.16"
 dependencies = [
  "async-trait",
  "dashmap",

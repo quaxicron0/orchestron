@@ -7,6 +7,7 @@
 //! [`threadlane_protocol::live`] contract.
 
 pub mod computer;
+#[cfg(target_os = "macos")]
 mod stream;
 
 pub use computer::{

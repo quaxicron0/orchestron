@@ -631,7 +631,7 @@ impl ToolDispatcher {
                 result
             }
             Err(_) => {
-                let result = AgentToolResult {
+                let mut result = AgentToolResult {
                     tool_call_id: tc.id.clone(),
                     name: tc.function.name.clone(),
                     content: format!(
@@ -643,6 +643,11 @@ impl ToolDispatcher {
                     terminate: false,
                     images: Vec::new(),
                 };
+                // A panic is still a completion: record it so durable intent
+                // bookkeeping sees a terminal result instead of a hanging call.
+                if let Some(recorder) = &self.tool_completion_recorder {
+                    let _ = recorder(&result).await;
+                }
                 let _ = self.event_tx.send(AgentEvent::ToolExecutionEnd {
                     tool_call_id: tc.id.clone(),
                     name: tc.function.name.clone(),
@@ -1155,6 +1160,10 @@ mod tests {
     async fn sequential_tool_panic_records_completion() {
         let (event_tx, _) = broadcast::channel(8);
         let mut dispatcher = ToolDispatcher::new(event_tx, HookRegistry::default());
+        // The panic-recovery branch under test lives in the sequential path;
+        // the dispatcher defaults to parallel, whose join-error path is
+        // covered separately.
+        dispatcher.tool_execution_mode = ToolExecutionMode::Sequential;
         dispatcher
             .register_tool_executor(Arc::new(PanickingExecutor))
             .unwrap();
