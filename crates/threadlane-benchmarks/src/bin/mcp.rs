@@ -1,7 +1,13 @@
-//! Steady-state MCP discovery and tool-call benchmark.
-#![cfg(unix)]
+#[cfg(not(unix))]
+fn main() {}
 
-use std::collections::HashMap;
+#[cfg(unix)]
+use unix_bench::*;
+
+#[cfg(unix)]
+mod unix_bench {
+    use super::*;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use threadlane_mcp::{
@@ -107,3 +113,5 @@ async fn async_main() {
         tool_calls(&executor).await;
     }
 }
+}
+

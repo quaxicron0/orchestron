@@ -22,6 +22,7 @@ Threadlane runs entirely on your machine: your code never leaves the workspace e
 | **MCP support** | Long-lived Model Context Protocol connections with per-session locks and automatic reconnection. |
 | **Precision editing** | Drift-proof `line:hash` anchor edits (`threadlane-hashline`) so concurrent multi-turn refactors never apply to the wrong line. |
 | **Security layer** | Permission gates, workflow approval flow, dangerous-command classification, and a tamper-evident hash-chained audit ledger. |
+| **Live provider verification** | One-click connection tests that hit the real provider APIs and report live model counts — not just local credential checks. |
 
 ---
 
@@ -45,6 +46,10 @@ Everything runs unsandboxed on the host, so workflow actions are gated:
 - **Super mode** — an explicit opt-in bypass in the Workflows tab. Every bypassed decision is still recorded with `super_mode: true`.
 - **Audit ledger** — all agent and workflow actions append to `<project>/.threadlane/audit/ledger.jsonl`, a SHA-256 `seq`/`prev`/`hash` chain. `AuditLedger::verify` reports the first tampered record.
 - **Dangerous-command classification** — high-risk shell commands are flagged before execution and always require approval.
+
+### Editor roadmap
+
+The Workflows tab currently authors workflows through a JSON editor with a live node canvas. A full n8n-style visual experience — pan/zoom dot-grid canvas, color-coded node cards with connection pins and wires, a node palette, and a property inspector — is planned and tracked in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ---
 

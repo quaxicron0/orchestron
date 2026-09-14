@@ -1,8 +1,23 @@
 # CONTINUE.md — handoff for the next agent
 
+> **Status update (latest):** the previous agent session completed most of the
+> work below. `threadlane-git`, `threadlane-tools`, `threadlane-runtime`,
+> `threadlane-session`, and `threadlane-workflows` are all green; most GPUI
+> failures were fixed in source. The remaining work is now tracked in
+> **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** — read that file for the
+> current production-polish plan (provider live verification, quit buttons,
+> transcript Replace persistence, pen-logo editing, performance, and the full
+> n8n-style visual workflow editor). Items already applied from that plan:
+> `crates/threadlane-benchmarks/src/bin/mcp.rs` (Windows benchmark build) and
+> `crates/threadlane-gpui/src/services/provider_auth.rs` (live OpenAI and
+> Antigravity connection tests).
+
+---
+
 ## Task (user request, verbatim intent)
 1. **Fix all test failures** across the workspace (the ~20 pre-existing Windows-environment failures).
 2. **Fully rewrite README.md** (not just patch it — a full rewrite reflecting the current project: Threadlane/Orchestron, GPUI desktop AI agent app with the new n8n-style workflow engine).
+3. **Execute IMPLEMENTATION_PLAN.md** — production polish + n8n-style visual workflow editor.
 
 ## Current state (verified before this handoff)
 
@@ -48,8 +63,11 @@ Workaround that worked: build once with a long enough timeout, or run the alread
 - `git diff --check` (whitespace), then **commit** (user has approved commits/pushes to this repo throughout): Conventional Commit, e.g. `fix: make test suite green on Windows` + footer `🤖 Generated with Codebuff / Co-Authored-By: Codebuff <noreply@codebuff.com>`. Push to `orchestron` remote (github.com/quaxicron0/orchestron, branch main). Do NOT push to `origin` (wheregmis/threadlane).
 - Untracked `.freebuff/` dir exists — do not commit it.
 
-### README rewrite (not started)
-Fully rewrite `README.md`. Facts to include:
+### README rewrite (DONE — committed as 01a3b4f, updated as ad3869b)
+The baseline rewrite is complete and pushed. Future plan work goes through
+[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md); update the README's
+Workflows/Security sections when the visual node editor lands. Original fact
+list (for the next README pass):
 - Project: Threadlane (repo now also mirrored as quaxicron0/orchestron); native GPUI desktop AI coding agent; Rust 1.95+ (pinned in rust-toolchain.toml); macos-first but builds on Windows/Linux.
 - Workspace crates (from upstream merge v0.1.16 + our additions): threadlane-gpui, threadlane-session, threadlane-runtime, threadlane-provider, threadlane-protocol, threadlane-tools, threadlane-hashline, threadlane-mcp, threadlane-acp, threadlane-project, threadlane-prompt, threadlane-skills, threadlane-wasi, threadlane-git, threadlane-auth, threadlane-computer, threadlane-updater, **threadlane-workflows** (ours).
 - The **workflow engine** section (ours): parallel DAG workflows, global state bus, triggers (button / chat events / mid-stream text detection), agent interception via `TurnBoundaryGate` (pause/rewrite/resume at provider/tool/message boundaries, `AgentEvent::AgentPausedByWorkflow`), `create_workflow`/`run_workflow`/`agent_spawn` model tools, Side-AI pen-edit with durable fork-and-truncate, security: approval gate (deny-by-default), super-mode toggle, SHA-256 hash-chained audit ledger at `<project>/.threadlane/audit/ledger.jsonl`, dangerous-command classification.

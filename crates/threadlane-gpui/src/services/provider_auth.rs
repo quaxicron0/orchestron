@@ -161,9 +161,17 @@ pub(crate) fn test_openai_connection(
             } else {
                 "***".to_string()
             };
-            let _ = tx.send(ProviderAuthEvent::Connected(format!(
-                "OpenAI is ready (API key: {masked})."
-            )));
+            let models = threadlane_provider::openai::try_fetch_available_models(&key, None).await;
+            if models.is_empty() {
+                let _ = tx.send(ProviderAuthEvent::Error(format!(
+                    "OpenAI responded but returned no models for key {masked}. Verify API key permissions."
+                )));
+            } else {
+                let _ = tx.send(ProviderAuthEvent::Connected(format!(
+                    "OpenAI is live (API key: {masked}, {} models).",
+                    models.len()
+                )));
+            }
         } else {
             let _ = tx.send(ProviderAuthEvent::Connected(
                 "OpenAI credentials verified successfully.".to_string(),
@@ -178,20 +186,30 @@ pub(crate) fn test_antigravity_connection(tx: Sender<ProviderAuthEvent>) -> Resu
         "Validating Google Antigravity connection...".to_string(),
     ));
     executor()?.spawn(async move {
-        match threadlane_auth::antigravity_auth::load_antigravity_credentials() {
-            Some(credentials) => {
-                let email = credentials
-                    .account_email
-                    .unwrap_or_else(|| "Google account".to_string());
-                let _ = tx.send(ProviderAuthEvent::Connected(format!(
-                    "Google Antigravity is ready ({email})."
+        // A real check, not just a local file read: resolve a usable token
+        // (refreshing when near expiry) and ask Google which models it serves.
+        let email = threadlane_auth::antigravity_auth::load_antigravity_credentials()
+            .and_then(|credentials| credentials.account_email)
+            .unwrap_or_else(|| "Google account".to_string());
+        match threadlane_auth::antigravity_auth::get_valid_antigravity_token().await {
+            Err(error) => {
+                let _ = tx.send(ProviderAuthEvent::Error(format!(
+                    "Google Antigravity sign-in failed ({error}). Sign in with Google again."
                 )));
             }
-            None => {
-                let _ = tx.send(ProviderAuthEvent::Error(
-                    "No Google Antigravity credentials found. Sign in with Google first."
-                        .to_string(),
-                ));
+            Ok(token) => {
+                let models =
+                    threadlane_provider::antigravity::fetch_available_models(&token).await;
+                if models.is_empty() {
+                    let _ = tx.send(ProviderAuthEvent::Error(
+                        "Google answered, but advertised no Antigravity models. Check the account's Code Assist access, then retry.".to_string(),
+                    ));
+                } else {
+                    let _ = tx.send(ProviderAuthEvent::Connected(format!(
+                        "Google Antigravity is live ({email}, {} models).",
+                        models.len()
+                    )));
+                }
             }
         }
     });
