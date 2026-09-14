@@ -15,11 +15,11 @@ Fix all reported bugs, resolve compiler issues on Windows, and upgrade the workf
 
 ### 1. Provider Connection Live Verification & UI Feedback
 
-#### [MODIFY] crates/threadlane-gpui/src/services/provider_auth.rs
+#### [MODIFY] [crates/threadlane-gpui/src/services/provider_auth.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/services/provider_auth.rs)
 - Keep and finalize the live Google Antigravity test: fetches available models via `fetch_available_models(&token).await` and reports live status: `"Google Antigravity is live (email, N models)"`.
 - Update `test_openai_connection` to also perform live verification when credentials are present (`try_fetch_available_models`) instead of only returning a static string.
 
-#### [MODIFY] crates/threadlane-gpui/src/screens/settings/view.rs
+#### [MODIFY] [crates/threadlane-gpui/src/screens/settings/view.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/screens/settings/view.rs)
 - In `render_provider_connection`: When clicking "Test", immediately update `this.auth_message` to `"Testing Google Antigravity connection..."` (or OpenAI) with `AuthStatusKind::Info` and trigger `cx.notify()`, giving instantaneous visual feedback.
 - In `render_navigation` footer: Add a "Quit Threadlane" / "Close App" button with `IconName::Close` that executes `cx.quit()`.
 
@@ -27,14 +27,14 @@ Fix all reported bugs, resolve compiler issues on Windows, and upgrade the workf
 
 ### 2. Close / Quit Button in Workspace Header
 
-#### [MODIFY] crates/threadlane-gpui/src/screens/workspace/view.rs
-- In the top-right control cluster, add a `quit-app-btn` button with `IconName::Close` and tooltip `"Close Threadlane"` positioned at the top right, which invokes `cx.quit()`.
+#### [MODIFY] [crates/threadlane-gpui/src/screens/workspace/view.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/screens/workspace/view.rs)
+- In the top-right control cluster (lines 2117-2155), add a `quit-app-btn` button with `IconName::Close` and tooltip `"Close Threadlane"` positioned at the top right, which invokes `cx.quit()`.
 
 ---
 
 ### 3. Transcript Replacement Persistence ("editing it changes it back")
 
-#### [MODIFY] crates/threadlane-runtime/src/harness/jsonl.rs
+#### [MODIFY] [crates/threadlane-runtime/src/harness/jsonl.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-runtime/src/harness/jsonl.rs)
 - In `read_transcript_page` and `transcript_items`:
   - When scanning backwards from the end of the JSONL session file, track `replaced_seq_ranges: Vec<(u64, u64)>`.
   - When an entry with `SurfaceOperation::Replace { start_seq, end_seq, .. }` is encountered:
@@ -47,7 +47,7 @@ Fix all reported bugs, resolve compiler issues on Windows, and upgrade the workf
 
 ### 4. Pen Logo & Message/Reasoning Editing ("can't click button" & direct pen logo)
 
-#### [MODIFY] crates/threadlane-gpui/src/screens/chat/view.rs
+#### [MODIFY] [crates/threadlane-gpui/src/screens/chat/view.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/screens/chat/view.rs)
 - Fix `open_pen_edit`: Remove `if self.pen_edit.is_some() { return; }` lockout so opening a pen edit for another message or retrying always succeeds.
 - Fix `apply_pen_edit`: If `edited.trim().is_empty() || edited == original`, dismiss the modal (`self.pen_edit = None; cx.notify(); return;`) so state is never stuck.
 - Add visible **Pen Logo Button** (`IconName::Pencil`):
@@ -55,31 +55,31 @@ Fix all reported bugs, resolve compiler issues on Windows, and upgrade the workf
   - On the reasoning block ("Thought process" header), allowing the user to edit either the AI's reasoning or the final output directly by clicking the pen logo.
 - When opening pen edit for reasoning, pre-populate with `reasoning_content` and update the reasoning block upon save.
 
-#### [MODIFY] crates/threadlane-session/src/coding_agent/harness.rs
+#### [MODIFY] [crates/threadlane-session/src/coding_agent/harness.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-session/src/coding_agent/harness.rs)
 - In `rewrite_assistant_branch`: Harden the target search so it correctly finds the target assistant entry even if multiple turns or reasoning blocks are present.
 
 ---
 
 ### 5. Performance Optimization ("sometimes it slows down")
 
-#### [MODIFY] crates/threadlane-gpui/src/services/watcher.rs
+#### [MODIFY] [crates/threadlane-gpui/src/services/watcher.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/services/watcher.rs)
 - Ensure the background workspace file watcher uses proper event debouncing without spinning CPU in sleep loops.
 
-#### [MODIFY] crates/threadlane-gpui/src/screens/workspace/view.rs
+#### [MODIFY] [crates/threadlane-gpui/src/screens/workspace/view.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/screens/workspace/view.rs)
 - Optimize the workspace event pump: avoid redundant `compute_full_session_projection` calls when only git status or superficial focus changes occur.
 
 ---
 
 ### 6. Fix Windows Benchmark Build
 
-#### [MODIFY] crates/threadlane-benchmarks/src/bin/mcp.rs
-- Replace `#![cfg(unix)]` with `#[cfg(unix)]` around unix-specific items and add a fallback `#[cfg(not(unix))] fn main() {}` so `cargo check --workspace` and tests compile cleanly on Windows. *(Status: applied — this fix is already in the working tree.)*
+#### [MODIFY] [crates/threadlane-benchmarks/src/bin/mcp.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-benchmarks/src/bin/mcp.rs)
+- Replace `#![cfg(unix)]` with `#[cfg(unix)]` around unix-specific items and add a fallback `#[cfg(not(unix))] fn main() {}` so `cargo check --workspace` and tests compile cleanly on Windows.
 
 ---
 
 ### 7. Rich n8n-Style Workflow Editor ("make it like n8n")
 
-#### [MODIFY] crates/threadlane-gpui/src/screens/workflows/view.rs
+#### [MODIFY] [crates/threadlane-gpui/src/screens/workflows/view.rs](file:///c:/Users/quaxi/Desktop/projects/orchestron/crates/threadlane-gpui/src/screens/workflows/view.rs)
 Transform `WorkflowsView` into a full n8n-style visual node graph:
 1. **Canvas Grid**: Dot-grid background with pan and zoom controls (+, -, reset, fit).
 2. **n8n Node Cards**:
@@ -100,14 +100,14 @@ Transform `WorkflowsView` into a full n8n-style visual node graph:
 
 ### 8. Documentation: Full README.md Rewrite
 
-#### [MODIFY] README.md
+#### [MODIFY] [README.md](file:///c:/Users/quaxi/Desktop/projects/orchestron/README.md)
 - Complete rewrite representing Threadlane / Orchestron as the native GPUI desktop AI operating system:
   - Architecture: Rust + GPUI GPU-accelerated interface + Tokio concurrency engine.
   - Multi-provider support (Google Antigravity OAuth PKCE, OpenAI / ChatGPT Codex, ACP external agents).
   - n8n-Style Workflow Engine: DAG executor, text triggers, prompt/tool/output boundary interception, side AI editing.
   - Security Architecture: Super-mode guardrails, dangerous command classification, immutable SHA-256 audit ledger.
   - Pen-Edit & Cognition Modification: Mid-flight thought and output rewriting with durable harness branching.
-  - Developer guide, test suite validation, build instructions. *(Status: the baseline rewrite is done; this plan documents the next round of polish.)*
+  - Developer guide, test suite validation, build instructions.
 
 ---
 
