@@ -42,6 +42,9 @@ fn session_append_lock() -> &'static Mutex<()> {
 
 #[derive(Debug)]
 struct WriterClaim {
+    // The handle is only read on Unix (flock release in Drop); on Windows
+    // the in-process gate below is the serialiser.
+    #[cfg_attr(windows, allow(dead_code))]
     file: Option<fs::File>,
     gate: Mutex<()>,
 }

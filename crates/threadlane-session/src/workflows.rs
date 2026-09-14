@@ -227,6 +227,7 @@ pub struct WorkflowHost {
     hub: Arc<TriggerHub>,
     pause_bridge: Arc<PauseBridge>,
     approval_mode: Arc<std::sync::RwLock<ApprovalMode>>,
+    router_llm: Arc<RouterLlm>,
     permission: PermissionHandle,
     event_tx: tokio::sync::broadcast::Sender<threadlane_runtime::AgentEvent>,
     work_dir: PathBuf,
@@ -259,12 +260,13 @@ impl WorkflowHost {
         });
         let gate = Arc::new(SecuredShellGate::new(ledger.clone(), approval.clone()));
         let pause_bridge = Arc::new(PauseBridge::new());
+        let router_llm = Arc::new(RouterLlm {
+            provider: RwLock::new(None),
+            default_model: RwLock::new(String::new()),
+        });
         let services = NodeServices {
             state: threadlane_workflows::StateBus::new(),
-            llm: Arc::new(RouterLlm {
-                provider: RwLock::new(None),
-                default_model: RwLock::new(String::new()),
-            }),
+            llm: router_llm.clone(),
             agent: Arc::new(BridgeAgentControl {
                 bridge: pause_bridge.clone(),
                 ledger: ledger.clone(),
@@ -290,6 +292,7 @@ impl WorkflowHost {
             hub,
             pause_bridge,
             approval_mode,
+            router_llm,
             permission,
             event_tx,
             work_dir: project_root.to_path_buf(),
@@ -336,18 +339,19 @@ impl WorkflowHost {
     }
 
     /// Install a provider client for `llm_call` nodes (the session's router).
+    ///
+    /// Called when a session runtime is constructed so workflow LLM steps and
+    /// the Side-AI pen rewrite share the session's provider and default model.
+    /// The host is shared per project, so the most recently constructed
+    /// session wins; credential rotation still flows through the shared
+    /// OpenAI cell underneath.
     pub async fn set_llm_provider(
         &self,
         provider: Arc<dyn threadlane_protocol::ProviderPort>,
         default_model: String,
     ) {
-        // The RouterLlm lives inside NodeServices behind Arc<dyn LlmInvoker>;
-        // swapping providers is done by replacing the node service is not
-        // possible after construction, so this is a deliberate no-op unless
-        // the engine was built with a shared provider cell. The Session
-        // layer constructs WorkflowHost per project and can rebuild it when
-        // the provider changes.
-        let _ = (provider, default_model);
+        *self.router_llm.provider.write().await = Some(provider);
+        *self.router_llm.default_model.write().await = default_model;
     }
 
     /// Toggle super mode (approval bypass); every auto-approved action is

@@ -1,4 +1,6 @@
 mod address;
+// Re-exported for the macOS browser view; unused on other platforms.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use address::{resolve_address, search_url, AddressTarget};
 mod scripts;
 pub(crate) use scripts::{

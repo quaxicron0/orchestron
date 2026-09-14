@@ -791,6 +791,16 @@ impl CodingAgent {
                 gate: workflow_host.boundary_gate(),
             }));
             agent.set_boundary_gate(workflow_host.boundary_gate());
+            // Share this session's provider with workflow `llm_call` nodes
+            // and the Side-AI pen rewrite, which otherwise have no provider
+            // configured and fail every invocation.
+            let side_provider = agent.provider_client_arc();
+            let side_model = effective_model.clone();
+            threadlane_runtime::get_runtime().spawn(async move {
+                workflow_host
+                    .set_llm_provider(side_provider, side_model)
+                    .await;
+            });
         }
         registry.register(Box::new(BrowserCapability {
             bridge: options.browser.clone(),

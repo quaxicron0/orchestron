@@ -51,7 +51,11 @@ pub(crate) fn resolve_session_transcript_file(
         .join(".threadlane/sessions")
         .join(format!("{session_id}.jsonl"));
     if is_worktree && worktree_file.is_file() {
-        worktree_file
+        // Normalize to the canonical on-disk identity: `join` preserves the
+        // `/` in the literal on Windows, producing mixed-separator spellings
+        // that break `PathBuf` equality with `canonicalize()`d expectations
+        // and projection-key matching.
+        std::fs::canonicalize(&worktree_file).unwrap_or(worktree_file)
     } else {
         stub_file.to_path_buf()
     }

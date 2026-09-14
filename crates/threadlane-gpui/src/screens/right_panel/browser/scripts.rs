@@ -164,6 +164,8 @@ pub(crate) fn unwrap_callback_payload(payload: &str) -> String {
 
 /// Script injected into every page at document start to trap console errors,
 /// warnings, and uncaught exceptions into an in-memory ring buffer.
+/// Consumed by the macOS browser view; unit tests pin its contents.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn console_interceptor_js() -> String {
     r#"(() => {
   if (window.__threadlane_logs_installed) return;

@@ -4531,6 +4531,8 @@ impl Render for RightPanelView {
 enum BrowserReply {
     Ready(Result<String, String>),
     PendingEval(tokio::sync::oneshot::Receiver<String>),
+    // Only constructed from macOS-gated snapshot code.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PendingSnapshot(tokio::sync::oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>>),
     PendingWait {
         selector: Option<String>,
@@ -4729,7 +4731,13 @@ pub(crate) fn scan_project_tree(root: &Path, limit: usize) -> Vec<FileNode> {
             }
             *count += 1;
             let path = relative.join(&name);
-            let rel_str = path.to_string_lossy().into_owned();
+            // User-visible path text always uses forward slashes; only
+            // on-disk handles keep the platform separator (Windows `\`).
+            let rel_str = path
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             if is_dir {
                 let sub_children = visit(root, &path, depth + 1, limit, count);
                 nodes.push(FileNode {

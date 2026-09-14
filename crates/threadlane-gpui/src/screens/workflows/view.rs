@@ -26,6 +26,7 @@ pub struct WorkflowsView {
     editor_open: bool,
     editor_input: Entity<EditorState>,
     editor_error: Option<String>,
+    run_error: Option<String>,
     executing_nodes: Vec<String>,
     running: bool,
     super_mode: bool,
@@ -53,6 +54,7 @@ impl WorkflowsView {
             editor_open: false,
             editor_input,
             editor_error: None,
+            run_error: None,
             executing_nodes: Vec::new(),
             running: false,
             super_mode: false,
@@ -107,9 +109,13 @@ impl WorkflowsView {
 
     fn run_workflow(&mut self, id: String, cx: &mut Context<Self>) {
         let host = self.host.clone();
+        self.run_error = None;
         cx.spawn(async move |this, cx| {
-            let _ = host.engine().start_run(&id, serde_json::Value::Null).await;
-            let _ = this.update(cx, |view, cx| view.reload(cx));
+            let result = host.engine().start_run(&id, serde_json::Value::Null).await;
+            let _ = this.update(cx, |view, cx| {
+                view.run_error = result.err().map(|error| error.to_string());
+                view.reload(cx);
+            });
         })
         .detach();
     }
@@ -452,8 +458,24 @@ impl Render for WorkflowsView {
                                     .iter()
                                     .map(|definition| self.render_workflow_row(definition, cx))
                                     .collect::<Vec<_>>(),
-                            ),
-                    ),
+                            )
+                            .when(self.definitions.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(
+                                            "No workflows yet — author one with + or ask the agent to create one.",
+                                        ),
+                                )
+                            }),
+                    )
+                    .children(self.run_error.as_ref().map(|error| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(format!("Run failed to start: {error}"))
+                    })),
             )
             // Center: node canvas.
             .child(

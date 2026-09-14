@@ -3,6 +3,8 @@
 //! Pure logic, no platform dependencies: safe to unit test on any host.
 
 /// What the address input resolves to when the user submits it.
+/// Live consumers are macOS-gated; unit tests exercise this on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AddressTarget {
     Url(String),
@@ -11,6 +13,7 @@ pub(crate) enum AddressTarget {
 
 /// Explicit schemes pass through, host-like text gets a scheme guessed for
 /// it, anything else becomes a web search.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn resolve_address(raw: &str) -> Option<AddressTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -68,6 +71,7 @@ pub(crate) fn resolve_address(raw: &str) -> Option<AddressTarget> {
     Some(AddressTarget::Url(format!("{scheme}://{trimmed}")))
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn search_url(query: &str) -> String {
     let mut encoded = String::with_capacity(query.len() * 3);
     for byte in query.bytes() {

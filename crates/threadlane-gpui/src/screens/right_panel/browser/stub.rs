@@ -4,6 +4,9 @@ use gpui::*;
 
 pub struct BrowserView;
 
+// API-parity placeholder so shared call sites compile off macOS. The live
+// methods are only invoked from macOS-gated code, hence the allow.
+#[allow(dead_code)]
 impl BrowserView {
     pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
         Self

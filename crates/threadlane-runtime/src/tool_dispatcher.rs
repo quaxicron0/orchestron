@@ -631,7 +631,7 @@ impl ToolDispatcher {
                 result
             }
             Err(_) => {
-                let mut result = AgentToolResult {
+                let result = AgentToolResult {
                     tool_call_id: tc.id.clone(),
                     name: tc.function.name.clone(),
                     content: format!(

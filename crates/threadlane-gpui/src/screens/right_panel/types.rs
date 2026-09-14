@@ -98,6 +98,8 @@ pub enum Surface {
 
 impl Surface {
     pub(crate) fn all() -> Vec<Self> {
+        // `mut` is only needed when the macOS gate below pushes Browser.
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut surfaces = vec![Self::Review, Self::Files];
         #[cfg(target_os = "macos")]
         surfaces.push(Self::Browser);

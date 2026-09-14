@@ -166,6 +166,7 @@ actions!(
 
 /// State for the pen-icon "edit AI message" modal (manual + Side AI rewrite).
 struct PenEditState {
+    message_id: String,
     original: String,
     edit_input: Entity<TextareaState>,
     instruction_input: Entity<InputState>,
@@ -3146,6 +3147,7 @@ impl ChatListView {
                             .children(tools_element)
                             .context_menu({
                                 let content = msg.content.clone();
+                                let message_id = msg.id.clone();
                                 let view = cx.weak_entity();
                                 move |menu, _window, _cx| {
                                     let mut menu = menu;
@@ -3166,10 +3168,11 @@ impl ChatListView {
                                     menu = menu.item(PopupMenuItem::new("✎ Edit Message").on_click(
                                         {
                                             let text = content.clone();
+                                            let message_id = message_id.clone();
                                             let view = view.clone();
                                             move |_event, window, cx| {
                                                 let _ = view.update(cx, |this, cx| {
-                                                    this.open_pen_edit(&text, window, cx);
+                                                    this.open_pen_edit(message_id.clone(), &text, window, cx);
                                                 });
                                             }
                                         },
@@ -3313,6 +3316,7 @@ impl ChatListView {
 
     fn open_pen_edit(
         &mut self,
+        message_id: String,
         original: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3332,6 +3336,7 @@ impl ChatListView {
             InputState::new(window, cx).placeholder("Describe the rewrite (Side AI)…")
         });
         self.pen_edit = Some(PenEditState {
+            message_id,
             original: original.to_string(),
             edit_input,
             instruction_input,
@@ -3352,6 +3357,7 @@ impl ChatListView {
         };
         let edited = pen.edit_input.read(cx).value().to_string();
         let original = pen.original.clone();
+        let message_id = pen.message_id.clone();
         if edited.trim().is_empty() || edited == original {
             return;
         }
@@ -3377,11 +3383,27 @@ impl ChatListView {
             let _ = model.update(cx, |state, cx| {
                 match &result {
                     Ok(()) => {
-                        for message in state.messages_mut().iter_mut().rev() {
-                            if !message.streaming && message.content == original {
+                        // Match by stable message id first: the visible content
+                        // can drift from the captured original (streaming tail,
+                        // transcript reconcile) while the modal is open, and a
+                        // content-only match then silently updates nothing.
+                        let updated = state
+                            .messages_mut()
+                            .iter_mut()
+                            .rev()
+                            .find(|message| {
+                                !message.streaming
+                                    && (message.id == message_id
+                                        || message.content == original)
+                            })
+                            .map(|message| {
                                 message.content = edited.clone();
-                                break;
-                            }
+                            })
+                            .is_some();
+                        if !updated {
+                            state.session_status = Some(
+                                "Edit saved to the session file, but the chat row was already replaced; reselect the session to refresh.".into(),
+                            );
                         }
                     }
                     Err(_error) => {}

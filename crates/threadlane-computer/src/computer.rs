@@ -18,8 +18,11 @@
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
-use threadlane_runtime::{AgentToolDefinition, Capability, ToolExecutor, ToolOutput};
+use threadlane_runtime::{AgentToolDefinition, Capability, ToolExecutor};
+#[cfg(target_os = "macos")]
+use threadlane_runtime::ToolOutput;
 
 use crate::{ComputerApproval, ComputerDecision};
 
@@ -38,6 +41,9 @@ pub const SCREENSHOT_WIDTH: u32 = 1_560;
 pub const SCREENSHOT_JPEG_QUALITY: u8 = 70;
 
 pub struct ComputerToolExecutor {
+    // Read only from the macOS approval path; on other platforms (and in
+    // non-test builds) the tools report unavailable instead.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     permissions: Option<Arc<dyn ComputerApproval>>,
 }
 
@@ -46,6 +52,8 @@ impl ComputerToolExecutor {
         Self { permissions }
     }
 
+    // macOS-only approval gate (plus unit tests); other platforms never call it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     async fn approve(&self, title: String, detail: String) -> Result<(), String> {
         let Some(permissions) = &self.permissions else {
             return Err("Computer use has no permission channel in this session.".to_string());
@@ -201,6 +209,9 @@ fn resolve_target(intent: ComputerAct, target: Option<i64>) -> Result<TargetedAc
 }
 
 #[cfg(not(target_os = "macos"))]
+// Cross-platform fallback so intent validation stays testable off macOS;
+// live callers on other platforms never reach it (tools report unavailable).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn resolve_target(intent: ComputerAct, target: Option<i64>) -> Result<TargetedAct, String> {
     if target.is_some() {
         return Err(COMPUTER_UNAVAILABLE.to_string());
@@ -245,6 +256,8 @@ pub enum ComputerAct {
 
 impl ComputerAct {
     /// One-line approval copy: what the user sees on the permission card.
+    /// Consumed by the macOS execution path and unit tests.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn approval_title(&self) -> String {
         match self {
             ComputerAct::Click { x, y, .. } => format!("Click at ({x:.0}, {y:.0})"),
@@ -1298,7 +1311,9 @@ pub fn global_previews_dir() -> Option<PathBuf> {
 
 /// Mirror-popup state for the GPUI frontend: the latest preview path (if any),
 /// the last computer action, and when it happened. Polled, never pushed, so
-/// the session crate keeps no UI dependency.
+/// the session crate keeps no UI dependency. Consumed by the macOS capture
+/// path and unit tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn write_mirror_sidecar(dir: &Path, path: Option<&Path>, action: &str) {
     let ts_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

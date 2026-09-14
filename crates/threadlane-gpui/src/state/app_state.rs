@@ -707,9 +707,16 @@ impl AppState {
                 return;
             }
         };
+        // Model-visible relative paths always use forward slashes, even on
+        // Windows where `Path::display` renders `\` separators.
+        let relative_text = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         self.requested_editor_target = Some(RequestedEditorTarget::File {
             project: root,
-            path: relative.to_string_lossy().into_owned(),
+            path: relative_text,
         });
     }
 

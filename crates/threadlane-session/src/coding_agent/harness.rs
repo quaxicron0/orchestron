@@ -3652,6 +3652,47 @@ mod tests {
             .unwrap();
     }
 
+    fn assistant(content: &str) -> AgentMessage {
+        AgentMessage::Assistant {
+            content: Some(content.to_string()),
+            tool_calls: None,
+            stop_reason: None,
+            deferred_handle: None,
+        }
+    }
+
+    #[test]
+    fn pen_edit_supports_consecutive_edits_across_turns() {
+        let (_dir, path) = temp_session();
+        let mut harness = CodingSessionHarness::open(&path).unwrap();
+        harness
+            .begin_run("run-1", AgentMessage::user("first", vec![]))
+            .unwrap();
+        harness.append_message(assistant("answer one")).unwrap();
+        harness
+            .append_message(AgentMessage::user("second", vec![]))
+            .unwrap();
+        harness.append_message(assistant("answer two")).unwrap();
+
+        // First pen edit targets the trailing message.
+        harness
+            .rewrite_assistant_branch("answer two", "edited two")
+            .unwrap();
+        // Second pen edit targets the earlier message; the first fork must
+        // not make the remaining history uneditable.
+        harness
+            .rewrite_assistant_branch("answer one", "edited one")
+            .unwrap();
+
+        let visible = harness.model_context("main").unwrap().messages();
+        assert!(
+            visible.iter().any(
+                |message| matches!(message, AgentMessage::Assistant { content: Some(content), .. } if content == "edited one")
+            ),
+            "second pen edit missing from model context: {visible:?}"
+        );
+    }
+
     fn boundary_request(overflow_recovery: bool) -> ProviderBoundaryRequest {
         ProviderBoundaryRequest {
             attempt: 1,

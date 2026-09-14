@@ -10,6 +10,21 @@ use threadlane_session::harness::{
     OperationIntent, OperationOutcome, ProviderOutcome, Record, SessionStore, TraceString,
 };
 
+/// Canonicalize when possible, then strip the Windows `\\?\` extended-length
+/// prefix, so assertions compare on-disk identity instead of path spelling.
+/// Mirrors `canonicalized_no_prefix` in `threadlane-git/src/tests.rs`.
+fn canonicalized_no_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let canonical = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    std::path::PathBuf::from(
+        text.strip_prefix("\\\\?\\")
+            .map(str::to_owned)
+            .unwrap_or_else(|| text.into_owned()),
+    )
+}
+
 #[test]
 fn filesystem_root_is_not_an_attachable_project() {
     assert!(!app_state::is_attachable_project_root(Path::new("/")));
@@ -1395,7 +1410,11 @@ fn startup_hydration_targets_existing_worktree_transcript() {
 
     assert_eq!(state.pending_hydrations.len(), 1);
     let request = state.pending_hydrations.pop().unwrap();
-    assert_eq!(request.session_file, worktree_session_file);
+    // Discovery reports the canonical on-disk transcript identity.
+    assert_eq!(
+        request.session_file,
+        worktree_session_file.canonicalize().unwrap()
+    );
     assert!(state.active_session_matches(&request.session_id, &request.session_file));
 }
 
@@ -1428,7 +1447,13 @@ fn worktree_session_discovery_keeps_stub_until_local_transcript_exists() {
         root_session_file.canonicalize().unwrap()
     );
     assert_eq!(sessions[0].work_dir, project.canonicalize().unwrap());
-    assert_eq!(sessions[0].runtime_work_dir, worktree);
+    // The worktree directory does not exist yet, so discovery preserves the
+    // recorded path; compare on-disk identity, not spelling (the Windows
+    // `\\?\` prefix and mixed separators differ textually).
+    assert_eq!(
+        canonicalized_no_prefix(&sessions[0].runtime_work_dir),
+        canonicalized_no_prefix(&worktree)
+    );
 }
 
 #[test]

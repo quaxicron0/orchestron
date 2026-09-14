@@ -1213,6 +1213,17 @@ pub fn primary_worktree_root(work_dir: &Path) -> Result<PathBuf, GitError> {
         .ok_or_else(|| GitError::new(work_dir, "Git common directory has no parent"))
 }
 
+/// Renders a path for argv: strips the Windows `\\?\` extended-length prefix
+/// that `std::fs::canonicalize` adds. The prefix is fine for std fs calls,
+/// but MSYS git rewrites `\\?\C:\...` to `//?/C:/...` and fails with
+/// "could not create leading directories ... Invalid argument".
+fn git_cli_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix("\\\\?\\")
+        .map(str::to_owned)
+        .unwrap_or_else(|| text.into_owned())
+}
+
 /// Creates a new Git worktree at `worktree_path` checked out on `branch_name`.
 pub fn create_worktree(
     repo_path: &Path,
@@ -1227,9 +1238,7 @@ pub fn create_worktree(
             )
         })?;
     }
-    let worktree_str = worktree_path
-        .to_str()
-        .ok_or_else(|| GitError::new(repo_path, "Invalid worktree path"))?;
+    let worktree_str = git_cli_path(worktree_path);
 
     // If the branch already exists, attach to it; otherwise create a new branch.
     let branch_exists = command(
@@ -1242,11 +1251,11 @@ pub fn create_worktree(
     )
     .is_ok();
     if branch_exists {
-        command(repo_path, &["worktree", "add", worktree_str, branch_name])?;
+        command(repo_path, &["worktree", "add", &worktree_str, branch_name])?;
     } else {
         command(
             repo_path,
-            &["worktree", "add", "-b", branch_name, worktree_str],
+            &["worktree", "add", "-b", branch_name, &worktree_str],
         )?;
     }
     Ok(())
@@ -1258,14 +1267,12 @@ pub fn remove_worktree(
     worktree_path: &Path,
     force: bool,
 ) -> Result<(), GitError> {
-    let worktree_str = worktree_path
-        .to_str()
-        .ok_or_else(|| GitError::new(repo_path, "Invalid worktree path"))?;
+    let worktree_str = git_cli_path(worktree_path);
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
     }
-    args.push(worktree_str);
+    args.push(&worktree_str);
     command(repo_path, &args)?;
     Ok(())
 }
