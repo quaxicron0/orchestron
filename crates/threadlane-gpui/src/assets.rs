@@ -20,6 +20,9 @@ impl AssetSource for Assets {
             "icons/providers/acp.svg" => Some(include_bytes!("../assets/icons/providers/acp.svg")),
             "icons/effort.svg" => Some(include_bytes!("../assets/icons/effort.svg")),
             "icons/archive.svg" => Some(include_bytes!("../assets/icons/archive.svg")),
+            // Lucide pencil: no compat-bundle equivalent, so it is vendored
+            // for the chat pen-edit buttons and workflow node actions.
+            "icons/pencil.svg" => Some(include_bytes!("../assets/icons/pencil.svg")),
             "icons/tabs/trajectory.svg" => {
                 Some(include_bytes!("../assets/icons/tabs/trajectory.svg"))
             }
@@ -49,6 +52,7 @@ impl AssetSource for Assets {
                 "icons/providers/acp.svg",
                 "icons/effort.svg",
                 "icons/archive.svg",
+                "icons/pencil.svg",
                 "icons/tabs/trajectory.svg",
                 "icons/tabs/chat.svg",
                 "icons/tabs/editor.svg",

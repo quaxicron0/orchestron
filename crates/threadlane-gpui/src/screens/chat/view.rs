@@ -164,12 +164,20 @@ actions!(
     ]
 );
 
+/// One conversational turn with the Side editing agent.
+#[derive(Clone)]
+struct SideExchange {
+    instruction: String,
+    reply: String,
+}
+
 /// State for the pen-icon "edit AI message" modal (manual + Side AI rewrite).
 struct PenEditState {
     message_id: String,
     original: String,
     edit_input: Entity<TextareaState>,
     instruction_input: Entity<InputState>,
+    side_exchanges: Vec<SideExchange>,
     busy: bool,
     error: Option<String>,
 }
@@ -2760,13 +2768,42 @@ impl ChatListView {
                     .child(token_badge),
             )
             .child(
-                Icon::new(if is_expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall()
-                .text_color(theme.muted_foreground),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "reasoning-pen-{}",
+                            msg.id
+                        )))
+                        .icon(Icon::default().path("icons/pencil.svg"))
+                        .tooltip("Edit reasoning")
+                        .ghost()
+                        .xsmall()
+                        .disabled(is_streaming)
+                        .on_click(cx.listener({
+                            let message_id = msg.id.clone();
+                            let reasoning_text = reasoning.to_string();
+                            move |this, _event, window, cx| {
+                                this.open_pen_edit(
+                                    message_id.clone(),
+                                    &reasoning_text,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
+                    )
+                    .child(
+                        Icon::new(if is_expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
+                    ),
             )
             .on_click(move |_event, _window, cx| {
                 model.update(cx, |state, cx| {
@@ -3181,6 +3218,28 @@ impl ChatListView {
                                 }
                             }),
                     )
+                    .child(
+                        div().w_full().flex().justify_end().child(
+                            Button::new(SharedString::from(format!("pen-edit-{}", msg.id)))
+                                .icon(Icon::default().path("icons/pencil.svg"))
+                                .tooltip("Edit message")
+                                .ghost()
+                                .xsmall()
+                                .disabled(msg.streaming)
+                                .on_click(cx.listener({
+                                    let message_id = msg.id.clone();
+                                    let content = msg.content.clone();
+                                    move |this, _event, window, cx| {
+                                        this.open_pen_edit(
+                                            message_id.clone(),
+                                            &content,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        ),
+                    )
             }
             MessageRole::ContextMarker => {
                 div().w_full().flex().justify_center().my_2().px_4().child(
@@ -3321,9 +3380,8 @@ impl ChatListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pen_edit.is_some() {
-            return;
-        }
+        // Always replace any open edit: retrying or switching to another
+        // message must succeed instead of silently keeping stale state.
         let edit_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 14)
@@ -3333,13 +3391,14 @@ impl ChatListView {
             state.set_value(original, window, cx);
         });
         let instruction_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Describe the rewrite (Side AI)…")
+            InputState::new(window, cx).placeholder("Ask Side to revise the draft")
         });
         self.pen_edit = Some(PenEditState {
             message_id,
             original: original.to_string(),
             edit_input,
             instruction_input,
+            side_exchanges: Vec::new(),
             busy: false,
             error: None,
         });
@@ -3359,6 +3418,10 @@ impl ChatListView {
         let original = pen.original.clone();
         let message_id = pen.message_id.clone();
         if edited.trim().is_empty() || edited == original {
+            // Nothing to save: dismiss the modal so state never gets stuck
+            // behind an invisible no-op.
+            self.pen_edit = None;
+            cx.notify();
             return;
         }
         self.pen_edit = None;
@@ -3438,6 +3501,18 @@ impl ChatListView {
             return;
         }
         let original = pen.original.clone();
+        // Snapshot the conversation so far: every turn travels with the next
+        // request, letting follow-ups refine the previous proposal.
+        let exchanges: Vec<(String, String)> = pen
+            .side_exchanges
+            .iter()
+            .map(|exchange| {
+                (
+                    exchange.instruction.clone(),
+                    exchange.reply.clone(),
+                )
+            })
+            .collect();
         if let Some(pen) = self.pen_edit.as_mut() {
             pen.busy = true;
             pen.error = None;
@@ -3460,13 +3535,15 @@ impl ChatListView {
                 });
                 return;
             };
-            let result = host.rewrite_with_side_ai(&original, &instruction, "").await;
+            let result = host
+                .rewrite_with_side_ai_history(&original, &exchanges, &instruction, "")
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let rewritten = match &result {
                     Ok(rewritten) => Some(rewritten.clone()),
                     Err(error) => {
                         window.push_notification(
-                            Notification::error(format!("Side AI failed: {error}")),
+                            Notification::error(format!("Side failed: {error}")),
                             cx,
                         );
                         None
@@ -3475,8 +3552,17 @@ impl ChatListView {
                 if let Some(pen) = this.pen_edit.as_mut() {
                     pen.busy = false;
                     if let Some(rewritten) = rewritten {
+                        pen.side_exchanges.push(SideExchange {
+                            instruction: instruction.clone(),
+                            reply: rewritten.clone(),
+                        });
                         pen.edit_input.update(cx, |state, cx| {
                             state.set_value(&rewritten, window, cx);
+                        });
+                        // Fresh prompt for the next refinement round.
+                        pen.instruction_input = cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .placeholder("Refine further — e.g. “shorter”")
                         });
                     }
                 }
@@ -3541,32 +3627,110 @@ impl ChatListView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("✎")
+                            .child(
+                                Icon::default()
+                                    .path("icons/pencil.svg")
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
                             .child("Edit AI message"),
                     )
                     .child(Textarea::new(&pen.edit_input).h_full())
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .flex_col()
                             .gap_2()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .pt_3()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .child(Input::new(&pen.instruction_input).small()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child("✦ Side assistant"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Ask for changes; each reply replaces the draft."),
+                                    ),
                             )
+                            .children((!pen.side_exchanges.is_empty()).then(|| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .max_h(px(180.0))
+                                    .overflow_y_scrollbar()
+                                    .children(
+                                        pen.side_exchanges
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(index, exchange)| {
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .rounded_md()
+                                                    .bg(theme.muted.opacity(0.35))
+                                                    .px_2p5()
+                                                    .py_2()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.foreground)
+                                                            .child(format!(
+                                                                "You · turn {}: {}",
+                                                                index + 1,
+                                                                exchange.instruction
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(exchange.reply.clone()),
+                                                    )
+                                                    .into_any_element()
+                                            })
+                                            .collect::<Vec<_>>(),
+                                    )
+                                    .into_any_element()
+                            }))
                             .child(
-                                Button::new("pen-edit-rewrite")
-                                    .label(if busy { "Rewriting…" } else { "✦ Rewrite" })
-                                    .small()
-                                    .disabled(busy || instruction_value.trim().is_empty())
-                                    .on_click(rewrite),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .rounded_md()
+                                            .px_2()
+                                            .py_1()
+                                            .child(Input::new(&pen.instruction_input).small()),
+                                    )
+                                    .child(
+                                        Button::new("pen-edit-rewrite")
+                                            .label(if busy { "Asking…" } else { "Ask Side" })
+                                            .small()
+                                            .outline()
+                                            .disabled(busy || instruction_value.trim().is_empty())
+                                            .tooltip("Send this request to the Side editing agent")
+                                            .on_click(rewrite),
+                                    ),
                             ),
                     )
                     .children(error.clone().map(|error| {
