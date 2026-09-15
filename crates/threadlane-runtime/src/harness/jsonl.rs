@@ -263,6 +263,10 @@ pub fn read_transcript_page(
     let mut items = Vec::new();
     let mut message_count = 0;
     let mut next_offset = 0;
+    // Ranges superseded by newer `Replace` entries seen so far while scanning
+    // backward. Entries whose seq falls inside any range are skipped so a pen
+    // edit (or compaction restore) shows the replacement, not the original.
+    let mut replaced_seq_ranges: Vec<(u64, u64)> = Vec::new();
 
     'chunks: while scan_end > 0 {
         let chunk_start = scan_end.saturating_sub(TRANSCRIPT_READ_CHUNK_BYTES as u64);
@@ -288,11 +292,20 @@ pub fn read_transcript_page(
             }
             let line_start = chunk_start + newline as u64 + 1;
             next_offset = line_start.saturating_sub(1);
-            let line_items = transcript_items(path, line_start, &line)?;
+            let line_items = transcript_sequenced_items(path, line_start, &line)?;
             // A journal line is the smallest cursor-addressable unit. Expand an
             // atomic frame completely so no visible sibling is stranded.
             let mut stop_after_line = false;
-            for item in line_items.into_iter().rev() {
+            for sequenced in line_items.into_iter().rev() {
+                if let Some((start_seq, end_seq)) = sequenced.replace_range {
+                    replaced_seq_ranges.push((start_seq, end_seq));
+                } else if sequenced
+                    .seq
+                    .is_some_and(|seq| seq_is_replaced(&replaced_seq_ranges, seq))
+                {
+                    continue;
+                }
+                let item = sequenced.item;
                 let starts_turn =
                     matches!(&item, TranscriptItem::Message(message) if message.is_user());
                 if matches!(item, TranscriptItem::Message(_)) {
@@ -314,7 +327,20 @@ pub fn read_transcript_page(
 
     if scan_end == 0 && !suffix.is_empty() {
         next_offset = 0;
-        items.extend(transcript_items(path, 0, &suffix)?.into_iter().rev());
+        for sequenced in transcript_sequenced_items(path, 0, &suffix)?
+            .into_iter()
+            .rev()
+        {
+            if let Some((start_seq, end_seq)) = sequenced.replace_range {
+                replaced_seq_ranges.push((start_seq, end_seq));
+            } else if sequenced
+                .seq
+                .is_some_and(|seq| seq_is_replaced(&replaced_seq_ranges, seq))
+            {
+                continue;
+            }
+            items.push(sequenced.item);
+        }
     }
 
     items.reverse();
@@ -373,26 +399,94 @@ fn parse_transcript_line(
         Err(error) => Err(invalid_line(path, offset as usize, error)),
     }
 }
-fn transcript_items(path: &Path, offset: u64, bytes: &[u8]) -> io::Result<Vec<TranscriptItem>> {
+/// A transcript row with the durable sequence needed for `Replace` filtering.
+///
+/// `replace_range` is `Some((start_seq, end_seq))` for entries carrying
+/// `SurfaceOperation::Replace`; `seq` is the entry's own sequence. Markers
+/// and legacy rows carry no range.
+struct SequencedTranscriptItem {
+    seq: Option<u64>,
+    replace_range: Option<(u64, u64)>,
+    item: TranscriptItem,
+}
+
+impl SequencedTranscriptItem {
+    fn message(seq: u64, replace_range: Option<(u64, u64)>, item: TranscriptItem) -> Self {
+        Self {
+            seq: Some(seq),
+            replace_range,
+            item,
+        }
+    }
+
+    fn unsequenced(item: TranscriptItem) -> Self {
+        Self {
+            seq: None,
+            replace_range: None,
+            item,
+        }
+    }
+}
+
+fn transcript_sequenced_items(
+    path: &Path,
+    offset: u64,
+    bytes: &[u8],
+) -> io::Result<Vec<SequencedTranscriptItem>> {
     let Some(line) = parse_transcript_line(path, offset, bytes, false)? else {
         return Ok(Vec::new());
     };
+    // Mirrors the model-context projection in `store.rs`: a `Replace` entry
+    // with a non-empty range prunes `[start_seq, end_seq]` and its own
+    // message becomes the visible one (pen edits). An *empty* range
+    // (`start_seq > end_seq`) changes nothing by construction — compaction
+    // uses it to replay the retained tail as duplicate rows — so those stay
+    // hidden, exactly as before. `compaction_summary` customs stay hidden in
+    // both cases.
+    fn entry_message(
+        lane: &str,
+        seq: u64,
+        surface_op: &super::types::SurfaceOperation,
+        message: crate::types::AgentMessage,
+    ) -> Option<SequencedTranscriptItem> {
+        if lane != "main" {
+            return None;
+        }
+        match message {
+            crate::types::AgentMessage::Custom { ref custom_type, .. }
+                if custom_type == "compaction_summary" =>
+            {
+                None
+            }
+            message => {
+                let replace_range = match surface_op {
+                    super::types::SurfaceOperation::Replace {
+                        start_seq,
+                        end_seq,
+                        ..
+                    } if start_seq <= end_seq => Some((*start_seq, *end_seq)),
+                    super::types::SurfaceOperation::Replace { .. } => return None,
+                    super::types::SurfaceOperation::Append => None,
+                };
+                Some(SequencedTranscriptItem::message(
+                    seq,
+                    replace_range,
+                    TranscriptItem::Message(message),
+                ))
+            }
+        }
+    }
     Ok(match line {
         SessionLine::AtomicBatch(batch) => batch
             .atomic_batch
             .into_iter()
             .filter_map(|item| match item {
-                AtomicBatchItem::Entry(entry)
-                    if entry.lane == "main"
-                        && matches!(entry.surface_op, super::types::SurfaceOperation::Append) =>
-                {
-                    match entry.message {
-                        crate::types::AgentMessage::Custom {
-                            ref custom_type, ..
-                        } if custom_type == "compaction_summary" => None,
-                        message => Some(TranscriptItem::Message(message)),
-                    }
-                }
+                AtomicBatchItem::Entry(entry) => entry_message(
+                    &entry.lane,
+                    entry.seq,
+                    &entry.surface_op,
+                    entry.message,
+                ),
                 AtomicBatchItem::Record(Record::ContextCompacted {
                     seq,
                     lane,
@@ -404,31 +498,29 @@ fn transcript_items(path: &Path, offset: u64, bytes: &[u8]) -> io::Result<Vec<Tr
                     context_limit,
                     ..
                 }) if lane == "main" => {
-                    Some(TranscriptItem::ContextCompacted(ContextCompactedMarker {
-                        seq,
-                        timestamp,
-                        pre_tokens,
-                        post_tokens,
-                        reason,
-                        effective_model: effective_model.as_str().to_owned(),
-                        context_limit,
-                    }))
+                    Some(SequencedTranscriptItem::unsequenced(
+                        TranscriptItem::ContextCompacted(ContextCompactedMarker {
+                            seq,
+                            timestamp,
+                            pre_tokens,
+                            post_tokens,
+                            reason,
+                            effective_model: effective_model.as_str().to_owned(),
+                            context_limit,
+                        }),
+                    ))
                 }
                 _ => None,
             })
             .collect(),
-        SessionLine::Entry(entry)
-            if entry.lane == "main"
-                && matches!(entry.surface_op, super::types::SurfaceOperation::Append) =>
-        {
-            match entry.message {
-                crate::types::AgentMessage::Custom {
-                    ref custom_type, ..
-                } if custom_type == "compaction_summary" => Vec::new(),
-                message => vec![TranscriptItem::Message(message)],
-            }
+        SessionLine::Entry(entry) if entry.lane == "main" => {
+            entry_message(&entry.lane, entry.seq, &entry.surface_op, entry.message)
+                .into_iter()
+                .collect()
         }
-        SessionLine::Legacy(node) => vec![TranscriptItem::Message(node.message)],
+        SessionLine::Legacy(node) => vec![SequencedTranscriptItem::unsequenced(
+            TranscriptItem::Message(node.message),
+        )],
         SessionLine::Record(Record::ContextCompacted {
             seq,
             lane,
@@ -439,17 +531,27 @@ fn transcript_items(path: &Path, offset: u64, bytes: &[u8]) -> io::Result<Vec<Tr
             effective_model,
             context_limit,
             ..
-        }) if lane == "main" => vec![TranscriptItem::ContextCompacted(ContextCompactedMarker {
-            seq,
-            timestamp,
-            pre_tokens,
-            post_tokens,
-            reason,
-            effective_model: effective_model.as_str().to_owned(),
-            context_limit,
-        })],
+        }) if lane == "main" => vec![SequencedTranscriptItem::unsequenced(
+            TranscriptItem::ContextCompacted(ContextCompactedMarker {
+                seq,
+                timestamp,
+                pre_tokens,
+                post_tokens,
+                reason,
+                effective_model: effective_model.as_str().to_owned(),
+                context_limit,
+            }),
+        )],
         _ => Vec::new(),
     })
+}
+
+/// True when `seq` was superseded by a newer `Replace` range already seen
+/// while scanning backward from the end of the file.
+fn seq_is_replaced(replaced_seq_ranges: &[(u64, u64)], seq: u64) -> bool {
+    replaced_seq_ranges
+        .iter()
+        .any(|(start, end)| seq >= *start && seq <= *end)
 }
 
 #[derive(Debug, Clone)]
@@ -2393,11 +2495,54 @@ mod tests {
         std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
 
         let page = read_transcript_page(&path, None, 2).unwrap();
+        // The `restored` row carries `SurfaceOperation::Replace` with an empty
+        // range (compaction tail-replay shape), so it stays hidden and the
+        // surrounding history reads exactly as before.
+        assert_eq!(page.items.len(), 3);
         assert!(matches!(page.items[0], TranscriptItem::Message(_)));
         assert!(matches!(page.items[1], TranscriptItem::ContextCompacted(_)));
         assert!(matches!(page.items[2], TranscriptItem::Message(_)));
         assert!(!page.items.iter().any(|item| matches!(item,
             TranscriptItem::Message(AgentMessage::Custom { custom_type, .. }) if custom_type == "compaction_summary"
+        )));
+    }
+
+    #[test]
+    fn transcript_page_prefers_replace_over_superseded_append() {
+        // Pen-edit regression: a `Replace` covering the original seq hides the
+        // unedited `Append` so the edit survives restarts and re-projection.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pen-edit.jsonl");
+        let original = transcript_entry(1, assistant("original answer"));
+        let mut edited = transcript_entry(2, assistant("edited answer"));
+        edited.surface_op = crate::harness::SurfaceOperation::Replace {
+            start_seq: original.seq,
+            end_seq: original.seq,
+            source_event_seqs: Vec::new(),
+        };
+        let lines = vec![
+            serde_json::to_string(&transcript_entry(
+                0,
+                AgentMessage::User {
+                    content: "question".into(),
+                },
+            ))
+            .unwrap(),
+            serde_json::to_string(&original).unwrap(),
+            serde_json::to_string(&edited).unwrap(),
+        ];
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let page = read_transcript_page(&path, None, 2).unwrap();
+        let messages = page.messages();
+        assert_eq!(messages.len(), 2);
+        assert!(matches!(
+            &messages[1],
+            AgentMessage::Assistant { content, .. } if content.as_deref() == Some("edited answer")
+        ));
+        assert!(!messages.iter().any(|message| matches!(
+            message,
+            AgentMessage::Assistant { content, .. } if content.as_deref() == Some("original answer")
         )));
     }
 
