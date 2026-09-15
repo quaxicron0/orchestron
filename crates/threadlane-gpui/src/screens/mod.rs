@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod common;
 pub mod computer_mirror;
 pub mod editor;
 pub mod github;

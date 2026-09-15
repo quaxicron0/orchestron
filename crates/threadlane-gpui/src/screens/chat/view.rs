@@ -1946,22 +1946,22 @@ impl ChatListView {
                                         .flex()
                                         .flex_col()
                                         .gap_2()
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("INPUT ARGUMENTS"))
+                                        .child(crate::screens::common::section_label("INPUT ARGUMENTS", theme.muted_foreground))
                                         .child(TextView::markdown(
                                             format!("trajectory-args-{}", entry.seq.unwrap_or(0)),
                                             format!("```json\n{}\n```", raw_args),
                                         ).selectable(true))
                                 }))
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("VISIBILITY"))
+                                .child(crate::screens::common::section_label("VISIBILITY", theme.muted_foreground))
                                 .child(div().text_sm().child(if model_visible { "Model-visible transcript/context" } else { "Runtime-only durable diagnostic" }))
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("SUMMARY"))
+                                .child(crate::screens::common::section_label("SUMMARY", theme.muted_foreground))
                                 .child(div().text_sm().child(entry.summary.clone()))
                                 .into_any_element(),
                             TrajectoryInspectorTab::Preview => div()
                                 .flex()
                                 .flex_col()
                                 .gap_3()
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("OUTPUT PREVIEW"))
+                                .child(crate::screens::common::section_label("OUTPUT PREVIEW", theme.muted_foreground))
                                 .child(
                                     if entry.detail.is_empty() {
                                         div().text_sm().child("No preview content is available for this event.").into_any_element()
@@ -1981,7 +1981,7 @@ impl ChatListView {
                                     .flex()
                                     .flex_col()
                                     .gap_3()
-                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("CANONICAL PROJECTION (JSON)"))
+                                    .child(crate::screens::common::section_label("CANONICAL PROJECTION (JSON)", theme.muted_foreground))
                                     .child(TextView::markdown(
                                         format!("trajectory-raw-{}", entry.seq.unwrap_or(0)),
                                         format!("```json\n{raw_json}\n```"),
@@ -1992,9 +1992,9 @@ impl ChatListView {
                                 .flex()
                                 .flex_col()
                                 .gap_3()
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("PROVENANCE"))
+                                .child(crate::screens::common::section_label("PROVENANCE", theme.muted_foreground))
                                 .child(div().text_sm().child(entry.diagnostics.source.clone().unwrap_or_else(|| provenance.to_string())))
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("LINEAGE"))
+                                .child(crate::screens::common::section_label("LINEAGE", theme.muted_foreground))
                                 .child(div().text_sm().child(format!(
                                     "Request {} · Turn {} · Lane {}",
                                     entry.request.map_or("—".to_string(), |request| format!("#{request}")),
@@ -2003,12 +2003,12 @@ impl ChatListView {
                                 )))
                                 .children(entry.diagnostics.parent_id.as_ref().map(|p| {
                                     div().flex().flex_col().gap_1()
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("PARENT ENTRY"))
+                                        .child(crate::screens::common::section_label("PARENT ENTRY", theme.muted_foreground))
                                         .child(div().text_sm().font_family("monospace").child(p.clone()))
                                 }))
                                 .children(entry.diagnostics.result_id.as_ref().map(|r| {
                                     div().flex().flex_col().gap_1()
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("RESULT ENTRY"))
+                                        .child(crate::screens::common::section_label("RESULT ENTRY", theme.muted_foreground))
                                         .child(div().text_sm().font_family("monospace").child(r.clone()))
                                 }))
                                 .children(entry.correlation_id.clone().map(|id| div().text_sm().child(format!("Correlation: {id}"))))
@@ -3908,18 +3908,14 @@ impl ChatListView {
                     .py_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(
+                    .child(crate::screens::common::panel_title(
                         Icon::new(IconName::Bot)
                             .small()
-                            .text_color(theme.primary),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child("Side"),
-                    )
+                            .text_color(theme.primary)
+                            .into_any_element(),
+                        "Side",
+                        theme.foreground,
+                    ))
                     .child(div().flex_1())
                     .child(
                         Button::new("side-close")

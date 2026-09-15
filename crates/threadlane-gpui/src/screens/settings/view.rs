@@ -383,18 +383,7 @@ impl SettingsView {
     /// Renders the muted "no items" placeholder shared by the extension,
     /// skill, and ACP agent lists.
     fn empty_state(message: &str, colors: gpui_component::ThemeColor) -> AnyElement {
-        div()
-            .p_6()
-            .mx_6()
-            .rounded_lg()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.muted.opacity(0.3))
-            .text_center()
-            .text_sm()
-            .text_color(colors.muted_foreground)
-            .child(message.to_string())
-            .into_any_element()
+        crate::screens::common::boxed_empty(message, &colors)
     }
 
     fn render_navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {

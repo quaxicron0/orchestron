@@ -2394,19 +2394,12 @@ impl GitHubView {
 
     fn render_empty(&self, message: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().colors;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .px_6()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .children(self.list_loading.then(|| Spinner::new().small()))
-            .child(message.to_owned())
-            .into_any_element()
+        crate::screens::common::centered_empty(
+            message,
+            theme.muted_foreground,
+            self.list_loading.then(|| Spinner::new().small().into_any_element()),
+        )
+        .into_any_element()
     }
 
     fn render_no_project(&self, cx: &mut Context<Self>) -> AnyElement {
