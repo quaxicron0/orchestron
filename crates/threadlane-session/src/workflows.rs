@@ -151,6 +151,21 @@ impl LlmInvoker for RouterLlm {
             prompt_cache_key: None,
             reasoning_effort: None,
         };
+        // This invoker is reached from GPUI-spawned futures (Side panel,
+        // pen modal) that run without a Tokio reactor, as well as from
+        // engine tasks that have one. Without a reactor even `tokio::spawn`
+        // panics, and the provider's own fallback chain spawns again
+        // internally — so when the ambient handle is missing, run the whole
+        // stream-and-collect on the shared reactor (the same hop the
+        // provider model-fetch helpers use) and await the JoinHandle here.
+        // Awaiting a JoinHandle from GPUI's executor is reactor-free.
+        if tokio::runtime::Handle::try_current().is_err() {
+            let provider_task = provider.clone();
+            return threadlane_runtime::get_runtime()
+                .spawn(async move { collect_side_stream(&provider_task, request).await })
+                .await
+                .map_err(|error| format!("side request join failed: {error}"))?;
+        }
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         let provider_task = provider.clone();
         let handle = tokio::spawn(async move {
@@ -163,13 +178,44 @@ impl LlmInvoker for RouterLlm {
                     text.push_str(&token)
                 }
                 threadlane_protocol::RuntimeStreamEvent::Finished { .. } => break,
-                threadlane_protocol::RuntimeStreamEvent::Error(error) => return Err(error),
+                threadlane_protocol::RuntimeStreamEvent::Error(error) => {
+                    handle.abort();
+                    return Err(error);
+                }
                 _ => {}
             }
         }
         handle.abort();
         Ok(text)
     }
+}
+
+/// Stream-and-collect helper shared by both reactor paths above. Runs on
+/// whichever executor spawned it; the caller guarantees a Tokio reactor when
+/// it matters (ambient handle or the shared runtime).
+async fn collect_side_stream(
+    provider: &Arc<dyn threadlane_protocol::ProviderPort>,
+    request: threadlane_protocol::RuntimeRequest,
+) -> Result<String, String> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let provider_task = provider.clone();
+    let handle = tokio::spawn(async move {
+        provider_task.stream_request(request, tx).await;
+    });
+    let mut text = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            threadlane_protocol::RuntimeStreamEvent::ContentToken(token) => text.push_str(&token),
+            threadlane_protocol::RuntimeStreamEvent::Finished { .. } => break,
+            threadlane_protocol::RuntimeStreamEvent::Error(error) => {
+                handle.abort();
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    handle.abort();
+    Ok(text)
 }
 
 /// HTTP invoker backed by reqwest (bounded body, explicit timeout).
@@ -187,21 +233,42 @@ impl threadlane_workflows::HttpInvoker for HostHttp {
     ) -> Result<(u16, String), String> {
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|error| format!("invalid method: {error}"))?;
-        let mut request = self.client.request(method, url);
-        if !body.is_empty() {
-            request = request
-                .header("content-type", "application/json")
-                .body(body.to_string());
+        let client = self.client.clone();
+        let url = url.to_string();
+        let body = body.to_string();
+        // reqwest/hyper panics without a Tokio reactor (same GPUI-spawned
+        // caller as the Side LLM path), so hop whole request onto the shared
+        // reactor when the ambient handle is missing.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return threadlane_runtime::get_runtime()
+                .spawn(async move { send_host_http(&client, method, &url, &body).await })
+                .await
+                .map_err(|error| format!("workflow http join failed: {error}"))?;
         }
-        let response = request
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(|error| error.to_string())?;
-        Ok((status, text))
+        send_host_http(&self.client, method, url.as_str(), body.as_str()).await
     }
+}
+
+async fn send_host_http(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    body: &str,
+) -> Result<(u16, String), String> {
+    let mut request = client.request(method, url);
+    if !body.is_empty() {
+        request = request
+            .header("content-type", "application/json")
+            .body(body.to_string());
+    }
+    let response = request
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status().as_u16();
+    let text = response.text().await.map_err(|error| error.to_string())?;
+    Ok((status, text))
 }
 
 /// Sub-agent dispatch goes through the canonical harness path; until the
