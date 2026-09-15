@@ -424,10 +424,41 @@ impl WorkflowHost {
         instruction: &str,
         side_model: &str,
     ) -> Result<String, String> {
-        let system = "You are a security-focused editing assistant. Rewrite the user's text \
-according to their instruction. Return ONLY the rewritten text with no preamble, \
+        self.rewrite_with_side_ai_history(original, &[], instruction, side_model)
+            .await
+    }
+
+    /// Conversational Side agent: the full exchange history travels with every
+    /// turn, so follow-ups ("shorter", "more formal") refine the previous
+    /// proposal instead of restarting from the original text. Each reply
+    /// replaces the draft; the transcript of requests stays auditable.
+    pub async fn rewrite_with_side_ai_history(
+        &self,
+        original: &str,
+        exchanges: &[(String, String)],
+        instruction: &str,
+        side_model: &str,
+    ) -> Result<String, String> {
+        let system = "You are Side, a precise editing agent working next to the main assistant. \
+Rewrite the user's text according to their latest instruction, keeping the earlier \
+conversation in mind. Return ONLY the rewritten text with no preamble, \
 no quotes, and no commentary.";
-        let user = format!("Instruction: {instruction}\n\nText:\n{original}");
+        let mut user = String::new();
+        for (index, (prior_instruction, prior_reply)) in exchanges.iter().enumerate() {
+            user.push_str(&format!(
+                "Earlier request {}: {prior_instruction}\nYour earlier rewrite {}:\n{prior_reply}\n\n",
+                index + 1,
+                index + 1,
+            ));
+        }
+        if exchanges.is_empty() {
+            user.push_str(&format!("Instruction: {instruction}\n\nText:\n{original}"));
+        } else {
+            user.push_str(&format!(
+                "Latest instruction: {instruction}\n\nRefine your latest rewrite above to satisfy it. \
+Original text for reference:\n{original}"
+            ));
+        }
         let rewritten = self
             .engine
             .llm_invoker()
@@ -438,8 +469,9 @@ no quotes, and no commentary.";
             digest: threadlane_workflows::security::audit::digest_json(&serde_json::json!({
                 "original": original,
                 "instruction": instruction,
+                "prior_turns": exchanges.len(),
             })),
-            summary: format!("side-ai rewrite: {instruction}"),
+            summary: format!("side-ai rewrite (turn {}): {instruction}", exchanges.len() + 1),
         });
         Ok(rewritten)
     }

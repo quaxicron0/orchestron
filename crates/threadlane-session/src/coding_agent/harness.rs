@@ -3395,19 +3395,52 @@ impl CodingSessionHarness {
             .lane("main")
             .and_then(|lane| lane.leaf_id.clone());
         let branch = self.store.branch(leaf.as_deref(), usize::MAX);
-        // Walk back through the trailing turn only: hit a user message before
-        // the text and the edit point is no longer safe to fork.
-        let target = branch.iter().rev().find_map(|entry| match &entry.message {
-            AgentMessage::Assistant { content, .. } if content.as_deref() == Some(original) => {
-                Some(entry.clone())
+        // Search the whole active branch newest-first: consecutive pen edits
+        // across turns must keep working (the earlier fork stays editable),
+        // and reasoning blocks / tool activity are skipped over so the target
+        // assistant entry is found even with interleaved thinking or tool
+        // calls. An explicit loop replaces the old `find_map` whose `None`
+        // arms silently continued past user messages, hiding that the search
+        // intentionally crosses turn boundaries; the fork-and-truncate
+        // `Replace` range below keeps the operation safe.
+        let mut target: Option<HarnessEntry> = None;
+        for entry in branch.iter().rev() {
+            match &entry.message {
+                AgentMessage::Assistant { content, .. }
+                    if content.as_deref() == Some(original) =>
+                {
+                    target = Some(entry.clone());
+                    break;
+                }
+                AgentMessage::Custom {
+                    custom_type,
+                    payload,
+                } if custom_type == "thinking" && payload.as_str() == Some(original) => {
+                    target = Some(entry.clone());
+                    break;
+                }
+                _ => {}
             }
-            AgentMessage::User { .. } | AgentMessage::UserWithImages { .. } => None,
-            _ => None,
-        });
+        }
         let target = target.ok_or_else(|| {
             "message not found at the end of the conversation; it can no longer be edited safely"
                 .to_string()
         })?;
+        let replacement_message = match &target.message {
+            AgentMessage::Custom {
+                custom_type,
+                ..
+            } if custom_type == "thinking" => AgentMessage::Custom {
+                custom_type: "thinking".to_string(),
+                payload: Value::String(replacement.to_string()),
+            },
+            _ => AgentMessage::Assistant {
+                content: Some(replacement.to_string()),
+                tool_calls: None,
+                stop_reason: None,
+                deferred_handle: None,
+            },
+        };
         let seq = self.next_seq();
         self.store
             .append_entry_gated(HarnessEntry {
@@ -3416,12 +3449,7 @@ impl CodingSessionHarness {
                 lane: "main".into(),
                 seq,
                 timestamp: timestamp(),
-                message: AgentMessage::Assistant {
-                    content: Some(replacement.to_string()),
-                    tool_calls: None,
-                    stop_reason: None,
-                    deferred_handle: None,
-                },
+                message: replacement_message,
                 surface_op: SurfaceOperation::Replace {
                     start_seq: target.seq,
                     end_seq: seq.saturating_sub(1),
@@ -3690,6 +3718,57 @@ mod tests {
                 |message| matches!(message, AgentMessage::Assistant { content: Some(content), .. } if content == "edited one")
             ),
             "second pen edit missing from model context: {visible:?}"
+        );
+    }
+
+    #[test]
+    fn pen_edit_rewrites_reasoning_block_in_model_context() {
+        // The pen icon on a "Thought process" block edits the thinking
+        // payload, not the final answer: the replacement must land in the
+        // model-visible branch and the original reasoning must be gone, so
+        // the next provider turn reasons from the edit.
+        let (_dir, path) = temp_session();
+        let mut harness = CodingSessionHarness::open(&path).unwrap();
+        harness
+            .begin_run("run-1", AgentMessage::user("first", vec![]))
+            .unwrap();
+        harness
+            .append_message(AgentMessage::Custom {
+                custom_type: "thinking".into(),
+                payload: Value::String("reason one".into()),
+            })
+            .unwrap();
+        harness.append_message(assistant("answer one")).unwrap();
+
+        harness
+            .rewrite_assistant_branch("reason one", "reason edited")
+            .unwrap();
+
+        let visible = harness.model_context("main").unwrap().messages();
+        assert!(
+            visible.iter().any(|message| matches!(
+                message,
+                AgentMessage::Custom { custom_type, payload }
+                    if custom_type == "thinking" && payload.as_str() == Some("reason edited")
+            )),
+            "edited reasoning missing from model context: {visible:?}"
+        );
+        assert!(
+            !visible.iter().any(|message| matches!(
+                message,
+                AgentMessage::Custom { custom_type, payload }
+                    if custom_type == "thinking" && payload.as_str() == Some("reason one")
+            )),
+            "original reasoning still visible after edit: {visible:?}"
+        );
+        // Fork-and-truncate: the answer produced from the old reasoning is
+        // pruned with everything after the edit point, so the next turn
+        // reasons from the edit instead of contradicting a stale answer.
+        assert!(
+            !visible.iter().any(
+                |message| matches!(message, AgentMessage::Assistant { content: Some(content), .. } if content == "answer one")
+            ),
+            "stale answer survived the reasoning fork: {visible:?}"
         );
     }
 
