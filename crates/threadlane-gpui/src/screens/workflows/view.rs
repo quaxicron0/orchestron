@@ -13,12 +13,12 @@ use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Editor as TextEditor, EditorState};
+use gpui_component::input::{Editor as TextEditor, EditorState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::spinner::Spinner;
 use gpui_component::tag::{Tag, TagVariant};
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use threadlane_workflows::engine::RunEvent;
 use threadlane_workflows::{
@@ -307,11 +307,27 @@ pub struct WorkflowsView {
     action_error: Option<String>,
     executing_nodes: Vec<String>,
     running: bool,
+    /// Workflows with at least one live run (per-workflow status in the rail).
+    running_workflows: HashSet<String>,
+    /// Last node failure per workflow+node (`"workflow\0node"` → message).
+    failed_nodes: HashMap<String, String>,
+    /// Source node id armed for click-to-connect wiring (`None` = idle).
+    pending_wire: Option<String>,
+    /// Inspector param editors, keyed by param name for the inspected node.
+    /// Single-row textareas (the single-line input state has no setter).
+    inspector_inputs: HashMap<String, Entity<TextareaState>>,
+    /// Which (workflow, node) the inspector editors were built for.
+    inspector_inputs_for: Option<(String, String)>,
     super_mode: bool,
     pan_x: f32,
     pan_y: f32,
     zoom: f32,
     _events_task: Option<gpui::Task<()>>,
+}
+
+/// Failure-map key for one workflow's one node.
+fn failed_node_key(workflow: &str, node: &str) -> String {
+    format!("{workflow}\0{node}")
 }
 
 impl WorkflowsView {
@@ -341,6 +357,11 @@ impl WorkflowsView {
             action_error: None,
             executing_nodes: Vec::new(),
             running: false,
+            running_workflows: HashSet::new(),
+            failed_nodes: HashMap::new(),
+            pending_wire: None,
+            inspector_inputs: HashMap::new(),
+            inspector_inputs_for: None,
             super_mode: false,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -382,12 +403,36 @@ impl WorkflowsView {
 
     fn on_run_event(&mut self, event: RunEvent, cx: &mut Context<Self>) {
         match event {
-            RunEvent::RunStarted { .. } => self.running = true,
-            RunEvent::NodeStarted { node, .. } => self.executing_nodes.push(node),
-            RunEvent::NodeFinished { node, .. } => {
-                self.executing_nodes.retain(|id| id != &node);
+            RunEvent::RunStarted { workflow, .. } => {
+                self.running = true;
+                self.running_workflows.insert(workflow.clone());
+                // A fresh run supersedes the previous failure markers.
+                self.failed_nodes
+                    .retain(|key, _| !key.starts_with(&format!("{workflow}\0")));
             }
-            RunEvent::RunFinished { .. } => self.running = false,
+            RunEvent::NodeStarted { node, .. } => self.executing_nodes.push(node),
+            RunEvent::NodeFinished {
+                workflow,
+                node,
+                success,
+                error,
+                ..
+            } => {
+                self.executing_nodes.retain(|id| id != &node);
+                if success {
+                    self.failed_nodes
+                        .remove(&failed_node_key(&workflow, &node));
+                } else {
+                    self.failed_nodes.insert(
+                        failed_node_key(&workflow, &node),
+                        error.unwrap_or_else(|| "node failed".to_string()),
+                    );
+                }
+            }
+            RunEvent::RunFinished { workflow, .. } => {
+                self.running_workflows.remove(&workflow);
+                self.running = !self.running_workflows.is_empty();
+            }
         }
         self.reload(cx);
     }
@@ -537,8 +582,12 @@ impl WorkflowsView {
             let _ = this.update(cx, |view, cx| {
                 match store_result {
                     Ok(()) => {
+                        let prefix = format!("{id}\0");
+                        view.failed_nodes.retain(|key, _| !key.starts_with(&prefix));
+                        view.running_workflows.remove(&id);
                         view.selected = None;
                         view.selected_node = None;
+                        view.pending_wire = None;
                         view.reload(cx);
                     }
                     Err(error) => {
@@ -638,6 +687,9 @@ impl WorkflowsView {
             let _ = this.update(cx, |view, cx| match result {
                 Ok(()) => {
                     view.selected_node = None;
+                    view.inspector_inputs.clear();
+                    view.inspector_inputs_for = None;
+                    view.pending_wire = None;
                     view.reload(cx);
                 }
                 Err(error) => {
@@ -649,6 +701,171 @@ impl WorkflowsView {
         .detach();
     }
 
+    /// Rebuild the inspector editors when the inspected node changes; on
+    /// plain reloads only add missing keys and drop stale ones so in-progress
+    /// typing is never clobbered. Runs from `Render::render`, the one place
+    /// with both `&mut Window` (entity creation) and `&mut Context`.
+    fn sync_inspector_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pair = self.selected.clone().zip(self.selected_node.clone());
+        let Some((workflow_id, node_id)) = pair else {
+            self.inspector_inputs.clear();
+            self.inspector_inputs_for = None;
+            return;
+        };
+        let params = self
+            .definitions
+            .iter()
+            .find(|definition| definition.id == workflow_id)
+            .and_then(|definition| definition.nodes.iter().find(|node| node.id == node_id))
+            .map(|node| node.params.clone())
+            .unwrap_or_default();
+        if self.inspector_inputs_for.as_ref() != Some(&(workflow_id.clone(), node_id.clone())) {
+            self.inspector_inputs.clear();
+            for (key, value) in &params {
+                let text = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                let input = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(1, 3)
+                        .soft_wrap(true)
+                });
+                input.update(cx, |state, cx| {
+                    state.set_value(&text, window, cx);
+                });
+                self.inspector_inputs.insert(key.clone(), input);
+            }
+            self.inspector_inputs_for = Some((workflow_id, node_id));
+            return;
+        }
+        // Same node, fresh definitions: adopt new keys, forget removed ones.
+        let stale: Vec<String> = self
+            .inspector_inputs
+            .keys()
+            .filter(|key| !params.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in stale {
+            self.inspector_inputs.remove(&key);
+        }
+        for (key, value) in &params {
+            if self.inspector_inputs.contains_key(key) {
+                continue;
+            }
+            let text = match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(1, 3)
+                    .soft_wrap(true)
+            });
+            input.update(cx, |state, cx| {
+                state.set_value(&text, window, cx);
+            });
+            self.inspector_inputs.insert(key.clone(), input);
+        }
+    }
+
+    /// Persist the inspector editors back into the node definition.
+    fn save_inspector_params(&mut self, cx: &mut Context<Self>) {
+        let (Some(workflow_id), Some(node_id)) = (self.selected.clone(), self.selected_node.clone())
+        else {
+            return;
+        };
+        let values: BTreeMap<String, serde_json::Value> = self
+            .inspector_inputs
+            .iter()
+            .map(|(key, input)| {
+                let text = input.read(cx).value().to_string();
+                // Keep numbers and booleans typed; everything else is text.
+                let value = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .filter(|parsed| !matches!(parsed, serde_json::Value::String(_)))
+                    .unwrap_or(serde_json::Value::String(text));
+                (key.clone(), value)
+            })
+            .collect();
+        let host = self.host.clone();
+        self.action_error = None;
+        cx.spawn(async move |this, cx| {
+            let Some(mut definition) = host.engine().definition(&workflow_id).await else {
+                return;
+            };
+            if let Some(node) = definition
+                .nodes
+                .iter_mut()
+                .find(|node| node.id == node_id)
+            {
+                node.params = values;
+            }
+            let result = host.install_workflow(definition).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(()) => view.reload(cx),
+                Err(error) => {
+                    view.action_error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Arm click-to-connect wiring from a node's output pin.
+    fn arm_wire(&mut self, source: String, cx: &mut Context<Self>) {
+        self.pending_wire = Some(source);
+        cx.notify();
+    }
+
+    /// Complete a click-to-connect wire on a target input pin.
+    fn complete_wire(&mut self, target: String, cx: &mut Context<Self>) {
+        let (Some(workflow_id), Some(source)) =
+            (self.selected.clone(), self.pending_wire.clone())
+        else {
+            return;
+        };
+        self.pending_wire = None;
+        if source == target {
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        self.action_error = None;
+        cx.spawn(async move |this, cx| {
+            let Some(mut definition) = host.engine().definition(&workflow_id).await else {
+                return;
+            };
+            let duplicate = definition
+                .edges
+                .iter()
+                .any(|edge| edge.from == source && edge.to == target);
+            if !duplicate {
+                definition.edges.push(EdgeSpec {
+                    from: source.clone(),
+                    to: target.clone(),
+                    output: String::new(),
+                    input: String::new(),
+                });
+            }
+            let result = host.install_workflow(definition).await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(()) => {
+                    view.selected_node = Some(target);
+                    view.inspector_inputs_for = None;
+                    view.reload(cx);
+                }
+                Err(error) => {
+                    view.action_error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_workflow_row(
         &self,
         definition: &WorkflowDefinition,
@@ -656,12 +873,13 @@ impl WorkflowsView {
     ) -> AnyElement {
         let theme = cx.theme().colors;
         let selected = self.selected.as_deref() == Some(definition.id.as_str());
+        let is_running = self.running_workflows.contains(&definition.id);
         div()
             .flex()
             .items_center()
             .gap_2()
             .px_2()
-            .py_1()
+            .py_1p5()
             .rounded_md()
             .when(selected, |el| el.bg(theme.muted))
             .hover(|style| style.bg(theme.muted.opacity(0.5)))
@@ -673,8 +891,19 @@ impl WorkflowsView {
                     this.selected_node = None;
                     this.delete_node_armed = None;
                     this.delete_workflow_armed = false;
+                    this.pending_wire = None;
                     cx.notify();
                 }
+            }))
+            .children(is_running.then(|| {
+                div()
+                    .flex_none()
+                    .child(
+                        Spinner::new()
+                            .xsmall()
+                            .color(theme.primary),
+                    )
+                    .into_any_element()
             }))
             .child(
                 div()
@@ -685,6 +914,7 @@ impl WorkflowsView {
                     .child(
                         div()
                             .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
                             .truncate()
                             .child(definition.name.clone()),
@@ -693,17 +923,21 @@ impl WorkflowsView {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
+                            .truncate()
                             .child(format!(
-                                "{:?} · {} nodes",
+                                "{:?} · {} nodes · {} wires{}",
                                 definition.trigger.kind,
-                                definition.nodes.len()
+                                definition.nodes.len(),
+                                definition.edges.len(),
+                                if is_running { " · running" } else { "" },
                             )),
                     ),
             )
             .child(
                 Button::new(SharedString::from(format!("wf-run-{}", definition.id)))
-                    .label("Run")
+                    .label(if is_running { "Running…" } else { "Run" })
                     .xsmall()
+                    .disabled(is_running)
                     .on_click(cx.listener({
                         let id = definition.id.clone();
                         move |this, _, _, cx| {
@@ -801,6 +1035,18 @@ impl WorkflowsView {
                 .bg(color)
                 .into_any_element(),
         ];
+        // Arrowhead dot at the target pin.
+        segments.push(
+            div()
+                .absolute()
+                .left(px(x2 - 3.0))
+                .top(px(y2 - 3.0))
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(color)
+                .into_any_element(),
+        );
         if !output.is_empty() && output != "output" {
             segments.push(
                 div()
@@ -821,6 +1067,7 @@ impl WorkflowsView {
 
     fn render_node_card(
         &self,
+        workflow_id: &str,
         node: &NodeSpec,
         position: (f32, f32),
         cx: &mut Context<Self>,
@@ -828,6 +1075,11 @@ impl WorkflowsView {
         let theme = cx.theme().colors;
         let executing = self.executing_nodes.iter().any(|id| id == &node.id);
         let selected = self.selected_node.as_deref() == Some(node.id.as_str());
+        let failed = self
+            .failed_nodes
+            .contains_key(&failed_node_key(workflow_id, &node.id));
+        let wiring_armed = self.pending_wire.is_some();
+        let is_wire_source = self.pending_wire.as_deref() == Some(node.id.as_str());
         let category = node_category(&node.kind);
         let accent = match category_accent(category) {
             CategoryAccent::Primary => theme.primary,
@@ -836,7 +1088,9 @@ impl WorkflowsView {
             CategoryAccent::Success => theme.success,
             CategoryAccent::Neutral => theme.muted_foreground.opacity(0.5),
         };
-        let border = if selected {
+        let border = if failed {
+            theme.danger
+        } else if selected {
             theme.primary
         } else if executing {
             theme.ring
@@ -856,6 +1110,7 @@ impl WorkflowsView {
             .bg(theme.title_bar)
             .when(selected, |el| el.bg(theme.muted.opacity(0.35)))
             .when(executing, |el| el.bg(theme.ring.opacity(0.1)))
+            .when(failed, |el| el.bg(theme.danger.opacity(0.07)))
             .flex()
             .flex_row()
             .overflow_hidden()
@@ -870,30 +1125,58 @@ impl WorkflowsView {
             }))
             // Category accent strip.
             .child(div().w(px(3.0)).h_full().flex_none().bg(accent))
-            // Input pin (left) and output pin (right).
+            // Input pin (left): completes a click-to-connect wire.
+            // (Pins need an element id before they can handle clicks.)
             .child(
                 div()
                     .absolute()
-                    .left(px(-2.0))
-                    .top(px(NODE_CARD_HEIGHT / 2.0 - 6.0))
-                    .w(px(12.0))
-                    .h(px(12.0))
+                    .left(px(-4.0))
+                    .top(px(NODE_CARD_HEIGHT / 2.0 - 7.0))
+                    .w(px(14.0))
+                    .h(px(14.0))
                     .rounded_full()
                     .border_2()
-                    .border_color(theme.primary)
-                    .bg(theme.background),
+                    .border_color(if wiring_armed && !is_wire_source {
+                        theme.success
+                    } else {
+                        theme.primary
+                    })
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .id(SharedString::from(format!("wf-pin-in-{}", node.id)))
+                    .on_click(cx.listener({
+                        let id = node.id.clone();
+                        move |this, _, _, cx| {
+                            this.selected_node = Some(id.clone());
+                            this.complete_wire(id.clone(), cx);
+                        }
+                    })),
             )
+            // Output pin (right): arms a click-to-connect wire.
             .child(
                 div()
                     .absolute()
                     .left(px(NODE_CARD_WIDTH - 10.0))
-                    .top(px(NODE_CARD_HEIGHT / 2.0 - 6.0))
-                    .w(px(12.0))
-                    .h(px(12.0))
+                    .top(px(NODE_CARD_HEIGHT / 2.0 - 7.0))
+                    .w(px(14.0))
+                    .h(px(14.0))
                     .rounded_full()
                     .border_2()
                     .border_color(theme.background)
-                    .bg(theme.primary),
+                    .bg(if is_wire_source {
+                        theme.success
+                    } else {
+                        theme.primary
+                    })
+                    .cursor_pointer()
+                    .id(SharedString::from(format!("wf-pin-out-{}", node.id)))
+                    .on_click(cx.listener({
+                        let id = node.id.clone();
+                        move |this, _, _, cx| {
+                            this.selected_node = Some(id.clone());
+                            this.arm_wire(id.clone(), cx);
+                        }
+                    })),
             )
             .child(
                 div()
@@ -930,6 +1213,12 @@ impl WorkflowsView {
                                     .xsmall()
                                     .color(theme.primary)
                                     .into_any_element()
+                            }))
+                            .children(failed.then(|| {
+                                Icon::new(IconName::CircleX)
+                                    .xsmall()
+                                    .text_color(theme.danger)
+                                    .into_any_element()
                             })),
                     )
                     .child(
@@ -952,7 +1241,26 @@ impl WorkflowsView {
                                     .truncate()
                                     .child(node_summary(node)),
                             ),
-                    ),
+                    )
+                    // Status line: text plus shape, never color alone.
+                    .children((executing || failed || is_wire_source).then(|| {
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if failed {
+                                theme.danger
+                            } else {
+                                theme.primary
+                            })
+                            .child(if failed {
+                                "Failed — see inspector".to_string()
+                            } else if is_wire_source {
+                                "Source armed — pick a target".to_string()
+                            } else {
+                                "Running…".to_string()
+                            })
+                            .into_any_element()
+                    })),
             )
             .into_any_element()
     }
@@ -1006,7 +1314,42 @@ impl WorkflowsView {
                 .get(&node.id)
                 .copied()
                 .unwrap_or((CANVAS_PADDING + self.pan_x, CANVAS_PADDING + self.pan_y));
-            canvas = canvas.child(self.render_node_card(node, position, cx));
+            canvas = canvas.child(self.render_node_card(&definition.id, node, position, cx));
+        }
+        // Click-to-connect hint banner while a source pin is armed.
+        if let Some(source) = self.pending_wire.clone() {
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .left(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.5))
+                    .bg(theme.background.opacity(0.95))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(format!("From “{source}” — click an input pin to connect.")),
+                    )
+                    .child(
+                        Button::new("wf-wire-cancel")
+                            .icon(IconName::Close)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Cancel wiring")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pending_wire = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         if definition.nodes.is_empty() {
             canvas = canvas.child(
@@ -1187,12 +1530,26 @@ impl WorkflowsView {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().colors;
         let has_selection = self.selected.is_some();
-        let workflow_name = self
+        let selected_definition = self
             .selected
             .as_deref()
-            .and_then(|id| self.definitions.iter().find(|d| d.id == id))
+            .and_then(|id| self.definitions.iter().find(|d| d.id == id));
+        let workflow_name = selected_definition
             .map(|d| d.name.clone())
             .unwrap_or_default();
+        let workflow_meta = selected_definition
+            .map(|d| {
+                format!(
+                    "{:?} trigger · {} nodes · {} wires",
+                    d.trigger.kind,
+                    d.nodes.len(),
+                    d.edges.len()
+                )
+            })
+            .unwrap_or_else(|| "Select a workflow to edit its graph.".to_string());
+        let toolbar_running = selected_definition
+            .map(|d| self.running_workflows.contains(&d.id))
+            .unwrap_or(false);
         div()
             .flex_none()
             .flex()
@@ -1203,6 +1560,51 @@ impl WorkflowsView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    // Title block: the object under edit, then the actions.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .children(toolbar_running.then(|| {
+                                div()
+                                    .flex_none()
+                                    .child(
+                                        Spinner::new()
+                                            .small()
+                                            .color(theme.primary),
+                                    )
+                                    .into_any_element()
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .truncate()
+                                            .child(if workflow_name.is_empty() {
+                                                "Workflows".to_string()
+                                            } else {
+                                                workflow_name.clone()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(workflow_meta),
+                                    ),
+                            ),
+                    )
                     .child(
                         Button::new("wf-create")
                             .icon(IconName::Plus)
@@ -1270,10 +1672,10 @@ impl WorkflowsView {
                     .child(
                         Button::new("wf-toolbar-run")
                             .icon(IconName::Play)
-                            .label(if self.running { "Running…" } else { "Run" })
+                            .label(if toolbar_running { "Running…" } else { "Run" })
                             .small()
                             .primary()
-                            .disabled(!has_selection || self.running)
+                            .disabled(!has_selection || toolbar_running)
                             .tooltip("Run the selected workflow")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(id) = this.selected.clone() {
@@ -1436,7 +1838,52 @@ impl WorkflowsView {
                         ),
                 ),
         );
-        // Parameters section, separated by a hairline — not a nested card.
+        // Failure banner: what happened and where to recover (edit params,
+        // fix the command, run again). Text plus icon, never color alone.
+        if let Some(message) = self
+            .selected
+            .as_deref()
+            .and_then(|workflow| self.failed_nodes.get(&failed_node_key(workflow, &node.id)))
+        {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .rounded_md()
+                    .bg(theme.danger.opacity(0.08))
+                    .border_1()
+                    .border_color(theme.danger.opacity(0.35))
+                    .px_2p5()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::CircleX)
+                                    .xsmall()
+                                    .text_color(theme.danger),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.danger)
+                                    .child("Last run failed here"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(message.clone()),
+                    ),
+            );
+        }
+        // Parameters section: editable fields with Save / Reset, separated
+        // by a hairline — not a nested card.
         let mut params_section = div()
             .flex()
             .flex_col()
@@ -1446,14 +1893,48 @@ impl WorkflowsView {
             .pt_3()
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(if node.params.is_empty() {
-                        "Parameters · none".to_string()
-                    } else {
-                        format!("Parameters · {}", node.params.len())
-                    }),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(if node.params.is_empty() {
+                                "Parameters · none".to_string()
+                            } else {
+                                format!("Parameters · {}", node.params.len())
+                            }),
+                    )
+                    .children((!node.params.is_empty()).then(|| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("wf-param-reset")
+                                    .label("Reset")
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Discard unsaved parameter edits")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inspector_inputs_for = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("wf-param-save")
+                                    .label("Save")
+                                    .xsmall()
+                                    .primary()
+                                    .tooltip("Save parameters into the workflow file")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_inspector_params(cx);
+                                    })),
+                            )
+                            .into_any_element()
+                    })),
             );
         if node.params.is_empty() {
             params_section = params_section.child(
@@ -1463,11 +1944,10 @@ impl WorkflowsView {
                     .child(node_summary(node)),
             );
         } else {
-            for (key, value) in &node.params {
-                let display = match value {
-                    serde_json::Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                };
+            // Sorted keys keep the form stable across renders.
+            let mut keys: Vec<&String> = node.params.keys().collect();
+            keys.sort();
+            for key in keys {
                 params_section = params_section.child(
                     div()
                         .flex()
@@ -1480,16 +1960,17 @@ impl WorkflowsView {
                                 .text_color(theme.foreground)
                                 .child(key.clone()),
                         )
-                        .child(
+                        .children(self.inspector_inputs.get(key).map(|input| {
                             div()
-                                .text_xs()
+                                .border_1()
+                                .border_color(theme.border)
                                 .rounded_md()
-                                .bg(theme.muted.opacity(0.4))
                                 .px_2()
                                 .py_1()
-                                .text_color(theme.foreground)
-                                .child(display),
-                        ),
+                                .bg(theme.background)
+                                .child(Textarea::new(input).text_xs())
+                                .into_any_element()
+                        })),
                 );
             }
         }
@@ -1713,42 +2194,98 @@ impl WorkflowsView {
             .into_any_element()
     }
 
+    /// Short human duration between two millisecond timestamps.
+    fn history_duration(entry: &threadlane_workflows::RunHistoryEntry) -> String {
+        match entry.finished_at_ms {
+            Some(finished) => {
+                let elapsed = finished.saturating_sub(entry.started_at_ms);
+                if elapsed >= 10_000 {
+                    format!("{:.1}s", elapsed as f64 / 1000.0)
+                } else if elapsed >= 1000 {
+                    format!("{:.2}s", elapsed as f64 / 1000.0)
+                } else {
+                    format!("{elapsed}ms")
+                }
+            }
+            None => "running".to_string(),
+        }
+    }
+
     fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().colors;
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list = div().flex().flex_col().gap_2();
         for entry in self.history.iter().rev().take(30) {
-            list = list.child(
+            let (status_color, status_text) = match entry.success {
+                Some(true) => (theme.success, "Passed"),
+                Some(false) => (theme.danger, "Failed"),
+                None => (theme.primary, "Running"),
+            };
+            let mut row = div().flex().flex_col().gap_0p5().child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
                     .text_xs()
-                    .px_1()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_color(theme.foreground)
                             .truncate()
                             .child(format!("#{} {}", entry.run_id, entry.workflow)),
                     )
                     .child(
-                        div().text_color(match entry.success {
-                            Some(true) => theme.success,
-                            Some(false) => theme.danger,
-                            None => theme.muted_foreground,
-                        }).child(match entry.success {
-                            Some(true) => "ok",
-                            Some(false) => "failed",
-                            None => "run",
-                        }),
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .flex_none()
+                            .child(Self::history_duration(entry)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(status_color)
+                            .flex_none()
+                            .child(status_text),
                     ),
             );
+            if !entry.trigger.is_empty() && entry.trigger != "manual" {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(format!("via {}", entry.trigger)),
+                );
+            }
+            if let Some(error) = entry.error.as_ref().filter(|text| !text.is_empty()) {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(error.clone()),
+                );
+            }
+            list = list.child(row);
         }
         if self.history.is_empty() {
             list = list.child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No runs yet"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("No runs yet"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Press Run to execute the selected workflow."),
+                    ),
             );
         }
         list.into_any_element()
@@ -1810,7 +2347,10 @@ impl WorkflowsView {
 }
 
 impl Render for WorkflowsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep the inspector editors aligned with the inspected node. This is
+        // idempotent after the first pass, so renders stay stable.
+        self.sync_inspector_inputs(window, cx);
         let theme = cx.theme().colors;
         div()
             .relative()
