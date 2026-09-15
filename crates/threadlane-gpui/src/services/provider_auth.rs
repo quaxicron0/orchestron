@@ -161,16 +161,24 @@ pub(crate) fn test_openai_connection(
             } else {
                 "***".to_string()
             };
-            let models = threadlane_provider::openai::try_fetch_available_models(&key, None).await;
-            if models.is_empty() {
-                let _ = tx.send(ProviderAuthEvent::Error(format!(
-                    "OpenAI responded but returned no models for key {masked}. Verify API key permissions."
-                )));
-            } else {
-                let _ = tx.send(ProviderAuthEvent::Connected(format!(
-                    "OpenAI is live (API key: {masked}, {} models).",
-                    models.len()
-                )));
+            match threadlane_provider::openai::try_fetch_available_models(&key, None).await
+            {
+                None => {
+                    let _ = tx.send(ProviderAuthEvent::Error(format!(
+                        "Could not reach the OpenAI model list for key {masked}. Check the network, then retry."
+                    )));
+                }
+                Some(models) if models.is_empty() => {
+                    let _ = tx.send(ProviderAuthEvent::Error(format!(
+                        "OpenAI responded but returned no models for key {masked}. Verify API key permissions."
+                    )));
+                }
+                Some(models) => {
+                    let _ = tx.send(ProviderAuthEvent::Connected(format!(
+                        "OpenAI is live (API key: {masked}, {} models).",
+                        models.len()
+                    )));
+                }
             }
         } else {
             let _ = tx.send(ProviderAuthEvent::Connected(

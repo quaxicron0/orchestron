@@ -604,29 +604,57 @@ impl SettingsView {
             )
             .child(div().flex_1())
             .child(
-                div().flex_none().px_3().py_2().child(
-                    Button::new("settings-back")
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_start()
-                                .gap_2()
-                                .child(IconName::ArrowLeft)
-                                .child("Back"),
-                        )
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .text_color(theme.muted_foreground)
-                        .on_click(move |_event, _window, cx| {
-                            model.update(cx, |state, cx| {
-                                controller::dispatch(state, AppAction::CloseSettings);
-                                cx.notify();
-                            });
-                        }),
-                ),
+                div()
+                    .flex_none()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Button::new("settings-back")
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap_2()
+                                    .child(IconName::ArrowLeft)
+                                    .child("Back"),
+                            )
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .text_color(theme.muted_foreground)
+                            .on_click(move |_event, _window, cx| {
+                                model.update(cx, |state, cx| {
+                                    controller::dispatch(state, AppAction::CloseSettings);
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("quit-app-btn")
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap_2()
+                                    .child(IconName::Close)
+                                    .child("Quit Threadlane"),
+                            )
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .text_color(theme.muted_foreground)
+                            .tooltip("Close Threadlane")
+                            .on_click(move |_event, _window, cx| {
+                                cx.quit();
+                            }),
+                    ),
             )
     }
 
@@ -1658,6 +1686,7 @@ impl SettingsView {
                     .gap_2()
                     .children(connected.then(|| {
                         let auth_tx = self.auth_tx.clone();
+                        let view = cx.entity().downgrade();
                         Button::new(if antigravity {
                             "test-antigravity-connection-btn"
                         } else {
@@ -1666,11 +1695,23 @@ impl SettingsView {
                         .icon(IconName::Play)
                         .label("Test")
                         .outline()
-                        .on_click(move |_event, _window, _cx| {
+                        .on_click(move |_event, _window, cx| {
+                            let auth_tx = auth_tx.clone();
+                            let _ = view.update(cx, |this, cx| {
+                                this.auth_message = Some(AuthStatusMessage::new(
+                                    if antigravity {
+                                        "Testing Google Antigravity connection..."
+                                    } else {
+                                        "Testing OpenAI connection..."
+                                    },
+                                    AuthStatusKind::Info,
+                                ));
+                                cx.notify();
+                            });
                             if antigravity {
-                                let _ = provider_auth::test_antigravity_connection(auth_tx.clone());
+                                let _ = provider_auth::test_antigravity_connection(auth_tx);
                             } else {
-                                let _ = provider_auth::test_openai_connection(None, auth_tx.clone());
+                                let _ = provider_auth::test_openai_connection(None, auth_tx);
                             }
                         })
                     }))

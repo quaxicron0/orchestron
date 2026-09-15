@@ -115,53 +115,67 @@ impl WorkspaceWatcher {
                     (debounce_duration.as_millis() / poll_interval.as_millis()).max(1) as usize;
                 let mut settle_counter = 0;
 
+                // Blocking `recv_timeout` parks the thread instead of spinning
+                // on `try_recv` + `sleep`: zero CPU while idle, same debounce
+                // accounting once events arrive.
                 loop {
                     if stop_rx.try_recv().is_ok() {
                         break;
                     }
 
-                    let mut received_any = false;
-                    while let Ok(event_res) = raw_rx.try_recv() {
-                        received_any = true;
-                        if let Ok(event) = event_res {
-                            for path in &event.paths {
-                                match classify_path_change(&worker_root, path, &event.kind) {
-                                    ChangeClassification::Ignored => {}
-                                    ChangeClassification::GitOnly => {
-                                        git_dirty = true;
-                                        has_pending = true;
-                                    }
-                                    ChangeClassification::GitContent => {
-                                        git_dirty = true;
-                                        has_pending = true;
-                                    }
-                                    ChangeClassification::FilesAndGit => {
-                                        git_dirty = true;
-                                        files_dirty = true;
-                                        has_pending = true;
+                    match raw_rx.recv_timeout(poll_interval) {
+                        Ok(event_res) => {
+                            // Drain any further queued events without blocking
+                            // so a burst settles as one debounced notification.
+                            let mut batch = vec![event_res];
+                            while let Ok(extra) = raw_rx.try_recv() {
+                                batch.push(extra);
+                            }
+                            for event_res in batch {
+                                if let Ok(event) = event_res {
+                                    for path in &event.paths {
+                                        match classify_path_change(
+                                            &worker_root,
+                                            path,
+                                            &event.kind,
+                                        ) {
+                                            ChangeClassification::Ignored => {}
+                                            ChangeClassification::GitOnly => {
+                                                git_dirty = true;
+                                                has_pending = true;
+                                            }
+                                            ChangeClassification::GitContent => {
+                                                git_dirty = true;
+                                                has_pending = true;
+                                            }
+                                            ChangeClassification::FilesAndGit => {
+                                                git_dirty = true;
+                                                files_dirty = true;
+                                                has_pending = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    if received_any {
-                        settle_counter = 0;
-                    } else if has_pending {
-                        settle_counter += 1;
-                        if settle_counter >= debounce_steps {
-                            on_change(WorkspaceChangeEvent {
-                                git_dirty,
-                                files_dirty,
-                            });
-                            git_dirty = false;
-                            files_dirty = false;
-                            has_pending = false;
                             settle_counter = 0;
                         }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if has_pending {
+                                settle_counter += 1;
+                                if settle_counter >= debounce_steps {
+                                    on_change(WorkspaceChangeEvent {
+                                        git_dirty,
+                                        files_dirty,
+                                    });
+                                    git_dirty = false;
+                                    files_dirty = false;
+                                    has_pending = false;
+                                    settle_counter = 0;
+                                }
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-
-                    std::thread::sleep(poll_interval);
                 }
             })
             .ok();

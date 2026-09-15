@@ -357,6 +357,10 @@ impl WorkspaceView {
                     session_refreshes
                         .extend(std::iter::from_fn(|| session_refresh_rx.try_recv().ok()));
                     while model_wake_rx.try_recv().is_ok() {}
+                    // Superficial wakes (focus changes, bare notifies) carry no
+                    // events and no hydration work: skip the model round-trip
+                    // so no `compute_full_session_projection` spawn or
+                    // `cx.notify` churn happens for git-only/focus traffic.
                     let hydration_requests = this
                         .update(cx, |this, cx| {
                             this.model.update(cx, |state, _cx| {
@@ -364,6 +368,13 @@ impl WorkspaceView {
                             })
                         })
                         .unwrap_or_default();
+                    if git_events.is_empty()
+                        && updater_events.is_empty()
+                        && session_refreshes.is_empty()
+                        && hydration_requests.is_empty()
+                    {
+                        continue;
+                    }
                     for request in hydration_requests {
                         let model = this.update(cx, |this, _cx| this.model.clone()).ok();
                         if let Some(model) = model {
@@ -2153,6 +2164,19 @@ impl Render for WorkspaceView {
                         cx.notify();
                     }))
             }))
+            .child(
+                Button::new("quit-app-btn")
+                    .icon(IconName::Close)
+                    .tooltip("Close Threadlane")
+                    .ghost()
+                    .xsmall()
+                    .absolute()
+                    .top(px(9.0))
+                    .right(px(84.0))
+                    .on_click(|_event, _window, cx| {
+                        cx.quit();
+                    }),
+            )
             .children((workspace_page != WorkspacePage::Settings).then(|| {
                 Button::new("sidebar-collapse-toggle")
                     .icon(IconName::PanelLeft)
