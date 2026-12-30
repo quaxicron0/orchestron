@@ -62,7 +62,7 @@ tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url = "2.5"
-vt100 = "0.16"
+vt100 = "0.18"
 wasmi = "2.0"
 
 [profile.dev]
